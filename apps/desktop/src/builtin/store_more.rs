@@ -33,6 +33,9 @@ pub(super) fn snapshot<T: Clone>(slot: &Shared<T>) -> Option<Result<T, String>> 
     }
 }
 
+/// A list row's height, before the theme's density.
+const ROW_HEIGHT: f32 = 152.0;
+
 /// How the wishlist is sorted.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum WishSort {
@@ -60,14 +63,66 @@ pub struct WishView {
     pub on_sale: bool,
     /// Rows can be dragged and renumbered (sorted by "Your rank", as a list).
     reorderable: bool,
-    /// The game being dragged.
-    drag: Option<AppId>,
-    /// This frame's rows: (game, its rank from 0, where it is), for dropping.
-    rows: Vec<(AppId, usize, Rect)>,
+    /// The row being dragged.
+    drag: Option<RowDrag>,
+    /// This frame's rows, top to bottom: (game, where it is), for dropping.
+    rows: Vec<(AppId, Rect)>,
     /// A rank being typed in: (game, the text, just opened: take the keyboard).
     rank_edit: Option<(AppId, String, bool)>,
     /// The order just chosen here, shown until Steam sends the list back.
     pub pending: Option<Vec<AppId>>,
+}
+
+/// A wishlist row on its way to another place.
+#[derive(Clone, Copy)]
+struct RowDrag {
+    app: AppId,
+    /// Where on the card it's held (from its top left corner).
+    grab: Option<egui::Vec2>,
+    /// Where it would land: the place among the rows shown, and its ranks
+    /// (from 0) in the whole wishlist, before and after.
+    landing: Option<Landing>,
+}
+
+#[derive(Clone, Copy)]
+struct Landing {
+    slot: usize,
+    from: usize,
+    to: usize,
+}
+
+impl RowDrag {
+    fn new(app: AppId) -> Self {
+        Self { app, grab: None, landing: None }
+    }
+}
+
+impl Landing {
+    /// The rank another game has once the dragged one lands.
+    fn rank_after(&self, n: usize) -> usize {
+        if self.from < n && n <= self.to {
+            n - 1
+        } else if self.to <= n && n < self.from {
+            n + 1
+        } else {
+            n
+        }
+    }
+}
+
+/// The rank a game (now `from`) gets when dropped at `slot` of the rows
+/// shown, which may be only some of the wishlist (filters). `home` is its own
+/// place there, `others` the ranks of the other rows, top to bottom.
+fn rank_at(slot: usize, home: usize, from: usize, others: &[usize]) -> usize {
+    if slot == home {
+        return from;
+    }
+    match (others.get(slot), others.last()) {
+        // Right before the row it pushes down.
+        (Some(&n), _) => if from < n { n - 1 } else { n },
+        (None, Some(&last)) => if from < last { last } else { last + 1 },
+        (None, None) => from,
+    }
 }
 
 /// The browse page's tabs (Figma `660:10019`): a sort, or a filter.
@@ -314,8 +369,31 @@ impl Store {
             }
             return;
         }
-        for (i, it) in items.iter().enumerate() {
-            if self.result_row(ui, t, ctx, it, ranks.and_then(|r| r.get(i).copied())) {
+        // While a wishlist row is dragged, the others make room where it
+        // would land.
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        let landing = self.wish.drag.and_then(|d| Some((d.app, d.landing?))).filter(|_| ranks.is_some());
+        if let Some((app, l)) = landing {
+            if let Some(home) = items.iter().position(|i| i.app_id == app) {
+                let row = order.remove(home);
+                order.insert(l.slot.min(order.len()), row);
+            }
+        }
+        for i in order {
+            let it = &items[i];
+            let opened = match (ranks.and_then(|r| r.get(i).copied()), landing) {
+                (Some(_), Some((app, _))) if app == it.app_id => {
+                    self.empty_place(ui, t, app);
+                    false
+                }
+                // Its ids go with the game, so a row keeps them when it moves.
+                (Some((n, added)), _) => {
+                    let n = landing.map_or(n, |(_, l)| l.rank_after(n));
+                    ui.push_id(("wish-row", it.app_id), |ui| self.result_row(ui, t, ctx, it, Some((n, added)))).inner
+                }
+                (None, _) => self.result_row(ui, t, ctx, it, None),
+            };
+            if opened {
                 self.open(View::App(it.app_id));
             }
             ui.add_space(t.dense(8.0));
@@ -441,6 +519,14 @@ impl Store {
         }
     }
 
+    /// The place a dragged wishlist row would land in.
+    fn empty_place(&mut self, ui: &mut Ui, t: &Theme, app: AppId) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), t.dense(ROW_HEIGHT)), Sense::hover());
+        self.wish.rows.push((app, rect));
+        ui.painter().rect_filled(rect, t.corner(), t.overlay_dark(1));
+        ui.painter().rect_stroke(rect, t.corner(), Stroke::new(1.0, t.accent.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+    }
+
     /// One game in a list (browse, wishlist; Figma `300:321`'s rows): art,
     /// name, top tags, systems and release date, the review bar; on the
     /// right the heart, then the price and Add to Cart. With `rank`, the
@@ -449,17 +535,17 @@ impl Store {
     fn result_row(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, it: &QueryItem, rank: Option<(usize, u64)>) -> bool {
         let c = &t.components.store_card;
         let pad = t.dense(10.0);
-        let h = t.dense(152.0);
+        let h = t.dense(ROW_HEIGHT);
         // Wishlist rows in "Your rank" order can be dragged to a new place.
         let reorder = rank.is_some() && self.wish.reorderable;
         // The row itself senses both: a drag-only area over it would take the
         // click too, and a drag then starts only once the pointer has moved.
         let sense = if reorder { Sense::click_and_drag() } else { Sense::click() };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
-        if let (true, Some((n, _))) = (reorder, rank) {
-            self.wish.rows.push((it.app_id, n, rect));
+        if reorder {
+            self.wish.rows.push((it.app_id, rect));
             if resp.drag_started_by(egui::PointerButton::Primary) {
-                self.wish.drag = Some(it.app_id);
+                self.wish.drag = Some(RowDrag::new(it.app_id));
                 self.wish.rank_edit = None;
             }
         }
@@ -614,10 +700,10 @@ impl Store {
     fn rank_column(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId, n: usize, col: Rect) {
         let handle = Rect::from_center_size(col.center() - vec2(0.0, t.dense(16.0)), vec2(col.width(), t.dense(28.0)));
         let hr = ui.interact(handle, ui.scope_id().with(("wish-handle", app)), Sense::drag());
-        let hover = ui.ctx().animate_bool_with_time(hr.id, hr.hovered() || self.wish.drag == Some(app), 0.1);
+        let hover = ui.ctx().animate_bool_with_time(hr.id, hr.hovered() || self.wish.drag.is_some_and(|d| d.app == app), 0.1);
         ui.painter().text(handle.center(), Align2::CENTER_CENTER, icons::LIST, t.typography.body_l.font(), w::mix(t.text_dim, t.accent, hover));
         if hr.drag_started() {
-            self.wish.drag = Some(app);
+            self.wish.drag = Some(RowDrag::new(app));
             self.wish.rank_edit = None;
         }
         hr.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(t!("Drag to change its place in your wishlist"));
@@ -820,7 +906,7 @@ impl Store {
                 self.wish.rows.clear();
                 self.list_or_grid(ui, t, ctx, &shown, Some(&ranks));
                 let order: Vec<AppId> = list.iter().map(|(a, _)| *a).collect();
-                self.wish_drag(ui, t, ctx, &order);
+                self.wish_drag(ui, t, ctx, &order, &shown);
                 self.wish.reorderable = false;
             });
         });
@@ -841,51 +927,40 @@ impl Store {
         ctx.send(Command::WishlistMove { app_id, to });
     }
 
-    /// While a row is dragged: where it would land (a line between rows),
-    /// the game's name under the pointer, the list scrolling near the edges;
-    /// letting go moves it there.
-    fn wish_drag(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, order: &[AppId]) {
-        let Some(app) = self.wish.drag else { return };
+    /// While a row is dragged: its card follows the pointer, as Steam shows
+    /// it, the list scrolls near the edges, and the rows leave the place
+    /// nearest to the card free (see `list_or_grid`); letting go moves it there.
+    fn wish_drag(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, order: &[AppId], shown: &[QueryItem]) {
+        let Some(mut drag) = self.wish.drag else { return };
+        let app = drag.app;
         let rows = std::mem::take(&mut self.wish.rows);
-        let (Some(pos), Some(from)) = (ui.ctx().pointer_latest_pos(), order.iter().position(|a| *a == app)) else {
+        let rank = |id: AppId| order.iter().position(|a| *a == id);
+        let (Some(pos), Some(from), Some(home), Some((_, own))) =
+            (ui.ctx().pointer_latest_pos(), rank(app), shown.iter().position(|i| i.app_id == app), rows.iter().find(|(a, _)| *a == app))
+        else {
             self.wish.drag = None;
             return;
         };
-        if rows.is_empty() {
-            self.wish.drag = None;
-            return;
-        }
-        // Before the first row whose middle is below the pointer, else after the last.
-        let gap = t.dense(8.0);
-        let (to, line_y) = match rows.iter().find(|(_, _, r)| pos.y < r.center().y) {
-            Some((_, n, r)) => (if from < *n { n - 1 } else { *n }, r.top() - gap / 2.0),
-            None => {
-                let (_, last, r) = rows[rows.len() - 1];
-                (if from <= last { last } else { last + 1 }, r.bottom() + gap / 2.0)
-            }
-        };
+        let grab = *drag.grab.get_or_insert_with(|| ui.input(|i| i.pointer.press_origin()).unwrap_or(pos) - own.min);
+        let card = Rect::from_min_size(pos - grab, own.size());
+        // The place whose middle is nearest to the card's.
+        let off = |r: &Rect| (r.center().y - card.center().y).abs();
+        let slot = (0..rows.len()).min_by(|a, b| off(&rows[*a].1).total_cmp(&off(&rows[*b].1))).unwrap_or(home);
+        let others: Vec<usize> = rows.iter().filter(|(a, _)| *a != app).filter_map(|(a, _)| rank(*a)).collect();
+        let to = rank_at(slot, home, from, &others);
+        drag.landing = Some(Landing { slot, from, to });
+        self.wish.drag = Some(drag);
         let clip = ui.clip_rect();
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("wishlist-drop"))).with_clip_rect(clip);
-        // The dragged row, dimmed where it was.
-        if let Some((_, _, r)) = rows.iter().find(|(a, _, _)| *a == app) {
-            painter.rect_filled(*r, t.corner(), t.overlay_dark(2));
-        }
-        // Where it goes: a line in the accent, with a dot at its start.
-        if to != from {
-            let x = rows[0].2.x_range();
-            let thick = t.dense(3.0);
-            painter.rect_filled(Rect::from_min_max(pos2(x.min, line_y - thick / 2.0), pos2(x.max, line_y + thick / 2.0)), egui::CornerRadius::same(2), t.accent);
-            painter.circle_filled(pos2(x.min, line_y), thick * 2.0, t.accent);
-        }
-        // The game's name, following the pointer.
-        let name = self.wish_items.as_ref().and_then(|(_, s)| snapshot(s)).and_then(|r| r.ok()).and_then(|v| v.into_iter().find(|i| i.app_id == app)).map(|i| i.name).unwrap_or_default();
-        let label = format!("{}  {}  ·  #{}", icons::LIST, name, to + 1);
-        let g = painter.layout_no_wrap(label, t.typography.body_m.font(), t.text);
-        let pad = vec2(t.spacing.md, t.spacing.sm);
-        let tag = Rect::from_min_size(pos + vec2(t.dense(14.0), t.dense(10.0)), g.size() + pad * 2.0);
-        painter.rect_filled(tag, t.corner_small(), t.raised);
-        painter.rect_stroke(tag, t.corner_small(), Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
-        painter.galley(tag.min + pad, g, t.text);
+        // The card itself, above the page, with the number it would get.
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("wishlist-drag"));
+        let mut lifted = ui.new_child(egui::UiBuilder::new().id_salt("wish-lifted").layer_id(layer).max_rect(card).layout(Layout::top_down(Align::Min)));
+        lifted.set_clip_rect(clip);
+        lifted.painter().add(ui::theme::shadow_of(t, &t.components.menu.shadow).as_shape(card, t.corner()));
+        // Under the card's own fill, which a theme may make see-through.
+        lifted.painter().rect_filled(card, t.corner(), t.raised);
+        let added = ctx.state.wishlist.as_ref().and_then(|l| l.iter().find(|(a, _)| *a == app)).map_or(0, |(_, added)| *added);
+        self.result_row(&mut lifted, t, ctx, &shown[home], Some((to, added)));
+        lifted.painter().rect_stroke(card, t.corner(), Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
         // Near the top or bottom: scroll, faster the closer it gets.
         let zone = t.dense(80.0);
         let pull = if pos.y < clip.top() + zone {
@@ -1572,8 +1647,8 @@ mod tests {
 
     /// Three wishlist rows in "Your rank" order, with the mouse pressed at
     /// the first row's `from`, moved to `to` and let go (both from the
-    /// row's middle). Returns the page then open and the order chosen.
-    fn press_on_wishlist_row(from: egui::Vec2, to: egui::Vec2) -> (View, Option<Vec<AppId>>) {
+    /// row's middle).
+    fn press_on_wishlist_row(from: egui::Vec2, to: egui::Vec2) -> Dropped {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let client = client::Client::spawn(rt.handle(), std::sync::Arc::new(|_| {}));
         let egui = egui::Context::default();
@@ -1591,6 +1666,7 @@ mod tests {
 
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         let mut middle = Pos2::ZERO;
+        let mut names = Vec::new();
         for frame in 0..8 {
             let (start, end) = (middle + from, middle + to);
             let events = match frame {
@@ -1606,13 +1682,26 @@ mod tests {
                 store.wish.rows.clear();
                 store.list_or_grid(ui, &theme, &mut ctx, &items, Some(&ranks));
                 if frame == 0 {
-                    middle = store.wish.rows[0].2.center();
+                    middle = store.wish.rows[0].1.center();
                 }
-                store.wish_drag(ui, &theme, &mut ctx, &order);
+                store.wish_drag(ui, &theme, &mut ctx, &order, &items);
             });
             out.textures_delta.clear();
+            names.push(out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Game 10" => Some(text.pos),
+                _ => None,
+            }).collect::<Vec<_>>());
         }
-        (store.view.clone(), store.wish.pending.take())
+        Dropped { view: store.view.clone(), order: store.wish.pending.take(), before: names[2].clone(), held: names[5].clone() }
+    }
+
+    /// What `press_on_wishlist_row` led to: the page open, the order chosen,
+    /// and where the first game's name was before the press and while held.
+    struct Dropped {
+        view: View,
+        order: Option<Vec<AppId>>,
+        before: Vec<Pos2>,
+        held: Vec<Pos2>,
     }
 
     fn item(app_id: AppId) -> QueryItem {
@@ -1646,17 +1735,50 @@ mod tests {
     #[test]
     fn clicking_a_wishlist_row_opens_its_store_page() {
         for moved in [vec2(0.0, 0.0), vec2(2.0, 2.0)] {
-            let (view, order) = press_on_wishlist_row(vec2(0.0, 0.0), moved);
-            assert!(view == View::App(10), "moved {moved:?}");
-            assert_eq!(order, None);
+            let done = press_on_wishlist_row(vec2(0.0, 0.0), moved);
+            assert!(done.view == View::App(10), "moved {moved:?}");
+            assert_eq!(done.order, None);
         }
     }
 
     #[test]
     fn dragging_a_wishlist_row_moves_it_and_opens_nothing() {
-        let (view, order) = press_on_wishlist_row(vec2(0.0, 0.0), vec2(0.0, 250.0));
-        assert!(view == View::Wishlist);
-        assert_eq!(order, Some(vec![20, 10, 30]));
+        for (down, order) in [(170.0, vec![20, 10, 30]), (330.0, vec![20, 30, 10])] {
+            let done = press_on_wishlist_row(vec2(0.0, 0.0), vec2(0.0, down));
+            assert!(done.view == View::Wishlist);
+            assert_eq!(done.order, Some(order), "{down} down");
+        }
+        // Dropped back on its own place: nothing to save.
+        assert_eq!(press_on_wishlist_row(vec2(0.0, 0.0), vec2(200.0, 30.0)).order, None);
+    }
+
+    /// The card itself is dragged, held where it was pressed.
+    #[test]
+    fn a_dragged_wishlist_card_follows_the_pointer() {
+        for from in [vec2(0.0, 0.0), vec2(-200.0, 40.0)] {
+            let moved = vec2(35.0, 170.0);
+            let done = press_on_wishlist_row(from, from + moved);
+            assert_eq!(done.before.len(), 1);
+            let expected = done.before[0] + moved;
+            assert!(done.held.iter().any(|p| p.distance(expected) < 1.5), "{:?}, expected {expected:?}", done.held);
+        }
+    }
+
+    #[test]
+    fn a_dropped_row_gets_the_rank_of_its_place() {
+        // The whole list: the place is the rank.
+        assert_eq!(rank_at(1, 0, 0, &[1, 2]), 1);
+        assert_eq!(rank_at(2, 0, 0, &[1, 2]), 2);
+        assert_eq!(rank_at(0, 2, 2, &[0, 1]), 0);
+        assert_eq!(rank_at(0, 0, 0, &[]), 0);
+        // Filtered: right before the row below it, or after the last one.
+        assert_eq!(rank_at(1, 0, 0, &[5, 9]), 8);
+        assert_eq!(rank_at(2, 0, 0, &[5, 9]), 9);
+        assert_eq!(rank_at(0, 1, 5, &[2, 9]), 2);
+        // Its own place among them changes nothing.
+        assert_eq!(rank_at(1, 1, 5, &[2, 9]), 5);
+        let l = Landing { slot: 2, from: 0, to: 2 };
+        assert_eq!([1, 2, 3].map(|n| l.rank_after(n)), [0, 1, 3]);
     }
 }
 
