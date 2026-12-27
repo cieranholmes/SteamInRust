@@ -452,13 +452,13 @@ impl Store {
         let h = t.dense(152.0);
         // Wishlist rows in "Your rank" order can be dragged to a new place.
         let reorder = rank.is_some() && self.wish.reorderable;
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        // The row itself senses both: a drag-only area over it would take the
+        // click too, and a drag then starts only once the pointer has moved.
+        let sense = if reorder { Sense::click_and_drag() } else { Sense::click() };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
         if let (true, Some((n, _))) = (reorder, rank) {
             self.wish.rows.push((it.app_id, n, rect));
-            // Dragging is its own thing (it never takes a click), so clicks
-            // still go to the row, its number and its buttons.
-            let drag = ui.interact(rect, ui.scope_id().with(("wish-row-drag", it.app_id)), Sense::drag());
-            if drag.drag_started() {
+            if resp.drag_started_by(egui::PointerButton::Primary) {
                 self.wish.drag = Some(it.app_id);
                 self.wish.rank_edit = None;
             }
@@ -466,6 +466,8 @@ impl Store {
         if !ui.is_rect_visible(rect) {
             return false;
         }
+        // Before the row's contents, so theirs (the number's) win over it.
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let look = t.look(c, w::interact(ui, &resp, false));
         w::paint_box(ui, t, rect, c, &look, 0.0);
         // Narrow (a small window, or the friends list open): a smaller
@@ -604,7 +606,6 @@ impl Store {
                 b.label(w::body_s(t, ends, t.text_dim));
             }
         }
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         opened
     }
 
@@ -1558,7 +1559,7 @@ pub(super) fn sum_prices<'a>(prices: impl Iterator<Item = &'a str>) -> Option<St
 
 #[cfg(test)]
 mod tests {
-    use super::sum_prices;
+    use super::*;
 
     #[test]
     fn adds_up_prices() {
@@ -1567,6 +1568,95 @@ mod tests {
         assert_eq!(sum_prices(["$1,014.99", "$5.00"].into_iter()).as_deref(), Some("$1,019.99"));
         assert_eq!(sum_prices(["4 480₸", "20₸"].into_iter()).as_deref(), Some("4 500₸"));
         assert_eq!(sum_prices(["Free"].into_iter()), None);
+    }
+
+    /// Three wishlist rows in "Your rank" order, with the mouse pressed at
+    /// the first row's `from`, moved to `to` and let go (both from the
+    /// row's middle). Returns the page then open and the order chosen.
+    fn press_on_wishlist_row(from: egui::Vec2, to: egui::Vec2) -> (View, Option<Vec<AppId>>) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let client = client::Client::spawn(rt.handle(), std::sync::Arc::new(|_| {}));
+        let egui = egui::Context::default();
+        let theme = Theme::default();
+        let order: Vec<AppId> = vec![10, 20, 30];
+        let state = client::State { steam_id: 76561197960287930, wishlist: Some(order.iter().map(|a| (*a, 0)).collect()), ..Default::default() };
+        let local = local::LocalState::default();
+        let mut registry = extensions::Registry::default();
+        let mut actions = Vec::new();
+        let items: Vec<QueryItem> = order.iter().map(|a| item(*a)).collect();
+        let ranks: Vec<(usize, u64)> = (0..order.len()).map(|n| (n, 0)).collect();
+        let mut store = Store::new(rt.handle().clone(), egui.clone());
+        store.view = View::Wishlist;
+        store.wish.reorderable = true;
+
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut middle = Pos2::ZERO;
+        for frame in 0..8 {
+            let (start, end) = (middle + from, middle + to);
+            let events = match frame {
+                2 => vec![egui::Event::PointerMoved(start)],
+                3 => vec![button(start, true)],
+                5 => vec![egui::Event::PointerMoved(end)],
+                6 => vec![button(end, false)],
+                _ => vec![],
+            };
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(frame as f64 / 60.0), events, ..Default::default() };
+            let mut out = egui.run_ui(raw, |ui| {
+                let mut ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
+                store.wish.rows.clear();
+                store.list_or_grid(ui, &theme, &mut ctx, &items, Some(&ranks));
+                if frame == 0 {
+                    middle = store.wish.rows[0].2.center();
+                }
+                store.wish_drag(ui, &theme, &mut ctx, &order);
+            });
+            out.textures_delta.clear();
+        }
+        (store.view.clone(), store.wish.pending.take())
+    }
+
+    fn item(app_id: AppId) -> QueryItem {
+        QueryItem {
+            app_id,
+            name: format!("Game {app_id}"),
+            header: String::new(),
+            capsule: None,
+            price: Default::default(),
+            formatted_price: None,
+            formatted_original: None,
+            package_id: None,
+            giftable: false,
+            review_label: None,
+            review_percent: 0,
+            review_score: 0,
+            review_count: 0,
+            platforms: (true, false, false),
+            released: 0,
+            tags: vec![],
+            coming_soon: false,
+            release_text: String::new(),
+            is_free: false,
+            demo: None,
+            discount_ends: 0,
+        }
+    }
+
+    /// A click opens the game (dragging used to take it), also when the
+    /// hand moves a little.
+    #[test]
+    fn clicking_a_wishlist_row_opens_its_store_page() {
+        for moved in [vec2(0.0, 0.0), vec2(2.0, 2.0)] {
+            let (view, order) = press_on_wishlist_row(vec2(0.0, 0.0), moved);
+            assert!(view == View::App(10), "moved {moved:?}");
+            assert_eq!(order, None);
+        }
+    }
+
+    #[test]
+    fn dragging_a_wishlist_row_moves_it_and_opens_nothing() {
+        let (view, order) = press_on_wishlist_row(vec2(0.0, 0.0), vec2(0.0, 250.0));
+        assert!(view == View::Wishlist);
+        assert_eq!(order, Some(vec![20, 10, 30]));
     }
 }
 
