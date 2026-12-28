@@ -1378,10 +1378,10 @@ fn downloads(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32) -> f32 {
         let bar = Rect::from_min_size(pos2(tx, art_r.top() + 100.0 * s), vec2(card.right() - tx - 480.0 * s, 12.0 * s));
         paint::bar(&c, &f.t, bar, d.fraction(), !d.paused);
         let mut line = format!("{} / {}", ui::bytes(done), ui::bytes(total));
-        if !d.paused && d.speed > 0 {
-            line = format!("{line}   ·   {}/s", ui::bytes(d.speed));
+        if !d.paused && !d.verifying() {
+            line = format!("{line}   ·   {}", t!("Network {net}/s · Disk {disk}/s", net = ui::bytes(d.speed), disk = ui::bytes(d.disk_speed)));
         }
-        c.painter().text(pos2(tx, bar.bottom() + 16.0 * s), Align2::LEFT_TOP, line, w::font(19.0 * s), f.t.text_dim);
+        paint::line(c.painter(), pos2(tx, bar.bottom() + 16.0 * s), Align2::LEFT_TOP, &line, w::font(19.0 * s), f.t.text_dim, bar.width());
         // Buttons on the right.
         let mut bx = card.right() - 32.0 * s;
         let (r, cancel) = {

@@ -391,6 +391,10 @@ pub(super) fn footer(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut V
         w::paint_fill(ui, t, bar, CornerRadius::same(1), &t.look(p, Default::default()).fill);
         w::paint_fill(ui, t, bar.with_max_x(bar.left() + bar.width() * f.clamp(0.0, 1.0)), CornerRadius::same(1), &t.look(p, ui::theme::Interact { selected: true, ..Default::default() }).fill);
     }
+    let r = match download_speeds(app) {
+        Some(speeds) => r.on_hover_text(speeds),
+        None => r,
+    };
     if r.clicked() {
         actions.push(Action::Navigate { page: "downloads".into(), arg: None });
     }

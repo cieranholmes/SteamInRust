@@ -610,13 +610,21 @@ fn nav_arrow(ui: &mut Ui, t: &Theme, icon: &str, tip: &str, enabled: bool) -> eg
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
+/// The current download, if any.
+fn active_status(app: &SteamApp) -> Option<&model::DownloadStatus> {
+    app.state.downloads.values().find(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed))
+}
+
 /// The current download, if any: (app, fraction done, paused).
 fn active_download(app: &SteamApp) -> Option<(model::AppId, f32, bool)> {
-    app.state
-        .downloads
-        .values()
-        .find(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed))
-        .map(|d| (d.app_id, d.fraction(), d.paused))
+    active_status(app).map(|d| (d.app_id, d.fraction(), d.paused))
+}
+
+/// How fast the current download comes in and is written to disk, for
+/// tooltips; nothing while it's paused or only checking files.
+fn download_speeds(app: &SteamApp) -> Option<String> {
+    let d = active_status(app).filter(|d| !d.paused && !d.verifying())?;
+    Some(t!("Network {net}/s · Disk {disk}/s", net = ui::bytes(d.speed), disk = ui::bytes(d.disk_speed)))
 }
 
 /// Room the download ring and percentage take after "DOWNLOADS".
@@ -639,6 +647,9 @@ fn downloads_status(app: &SteamApp, ui: &mut Ui, t: &Theme, tab: egui::Response)
     let name = app.state.app_name(id).unwrap_or("").to_string();
     let pct = format!("{:.0}", fraction * 100.0);
     let mut tip = if paused { t!("{game}: paused at {pct}%", game = name, pct = pct) } else { t!("{game}: {pct}%", game = name, pct = pct) };
+    if let Some(speeds) = download_speeds(app) {
+        tip = format!("{tip}\n{speeds}");
+    }
     if waiting > 1 {
         tip = format!("{tip}\n{}", t!("+{n} queued", n = waiting - 1));
     }
@@ -1390,6 +1401,9 @@ fn status_bar(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
                 let text = if d.paused { t!("{game}: paused at {pct}%", game = name, pct = format!("{pct:.0}")) } else { t!("{game}: {pct}%", game = name, pct = format!("{pct:.0}")) };
                 ui.label(w::text(text, sz(&t, 12.5), t.accent));
                 w::progress(ui, t, (pct / 100.0) as f32, 90.0);
+                if let Some(speeds) = download_speeds(app) {
+                    ui.label(w::text(speeds, sz(&t, 12.5), t.text_dim));
+                }
                 if waiting > 0 {
                     ui.label(w::text(t!("+{n} queued", n = waiting), sz(&t, 12.5), t.text_faint));
                 }

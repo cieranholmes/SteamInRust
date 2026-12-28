@@ -90,7 +90,7 @@ Steam's website" still works; it just isn't native yet.
 | Dismiss individual pending or queued entries from Download Manager | Done. Dismissal is local and persists across restarts. Restore dismissed entries from the manager. A dismissed transfer is shown when it starts; pause, cancel, and remove from queue are separate actions |
 | The right version for your system: the macOS package on a Mac, with app bundles and run permissions restored | Done |
 | On a Mac, pick the macOS or the Windows (Steam Play) version when installing, each with its download size, in both modes. An install that would download nothing (no files of that version for your account) is refused with an explanation | Done. Not yet tried on a Mac |
-| Separate network and disk speeds, and what it's doing (downloading, writing to disk, verifying) | Done |
+| Separate network and disk speeds, and what it's doing (downloading, writing to disk, verifying) | Done, on the Downloads page at any window size, the game's page, Big Picture, and over the download status on every other page |
 | Every Steam download region and partner CDNs, sorted by measured speed | Done |
 | Bandwidth limit, update schedule, downloads while playing, automatic updates | Done |
 | Ask before quitting during a download | Done |

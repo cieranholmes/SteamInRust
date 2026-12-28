@@ -271,6 +271,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             disk_done: 6_100_000_000,
             disk_total: 13_400_000_000,
             speed: 3_200_000,
+            disk_speed: 41_000_000,
             install_dir: Some(std::path::PathBuf::from(r"C:\Games\SteamLibrary\steamapps\common\Hades")),
             ..Default::default()
         }),

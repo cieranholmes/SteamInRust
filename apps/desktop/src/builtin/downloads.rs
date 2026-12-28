@@ -86,6 +86,9 @@ pub struct Downloads {
 /// How much speed history the graph shows.
 const GRAPH_SECS: f64 = 60.0;
 
+/// The room the three speeds need under a game's name.
+const SPEED_COLUMNS: f32 = 300.0;
+
 /// What a row of the list is.
 enum Kind {
     /// Downloading, paused, or checking files.
@@ -473,8 +476,9 @@ impl Downloads {
         let label = place.map(|p| p.to_string()).unwrap_or_else(|| "0".into());
         ui.painter().text(num.center(), Align2::CENTER_CENTER, label, t.typography.body_m.font(), t.text_dim);
 
-        // Picture and name.
-        let img = Rect::from_min_size(pos2(col.right() + t.spacing.lg + 3.0, inner.top()), vec2((inner.height() * 363.0 / 106.0).round(), inner.height()));
+        // Picture (narrower in a narrow window) and name.
+        let img_w = (inner.height() * 363.0 / 106.0).min(rect.width() * 0.24).round();
+        let img = Rect::from_min_size(pos2(col.right() + t.spacing.lg + 3.0, inner.top()), vec2(img_w, inner.height()));
         w::image_or_title(ui, t, img, &art::header(id), &row.name, t.corner_small());
         let title_x = img.right() + t.spacing.xl - 4.0;
 
@@ -518,23 +522,39 @@ impl Downloads {
             }
             x = cx.left() - t.spacing.lg;
         }
-        let prog_w = 279.0f32.min((x - title_x - 200.0).max(120.0));
+        // A running download has the most to say there: its name gives way first.
+        let name_w = if matches!(row.kind, Kind::Active(_)) { 140.0 } else { 200.0 };
+        let prog_w = 279.0f32.min((x - title_x - name_w).max(120.0));
         let prog = Rect::from_min_max(pos2(x - prog_w, inner.top() + 10.0), pos2(x, inner.bottom() - 10.0));
         self.progress_block(ui, t, prog, row);
         x = prog.left() - t.spacing.xl * 2.0;
 
-        // Speeds and the graph, while there's room for them.
+        // Speeds: beside the progress with the graph while there's room, else
+        // under the name.
         if let Kind::Active(d) = &row.kind {
-            let peak = self.history.iter().map(|s| s.1).max().unwrap_or(0).max(d.speed);
-            let speeds = [(t!("Current"), self.rate(if d.paused { 0 } else { d.speed })), (t!("Peak"), self.rate(peak)), (t!("Disk"), format!("{}/s", ui::bytes(if d.paused { 0 } else { d.disk_speed })))];
+            let speeds = self.speeds(d);
             let col_w = 120.0;
             let speeds_left = x - col_w * 3.0;
-            if speeds_left > title_x + 160.0 {
+            let beside = speeds_left > title_x + 160.0;
+            let room = x - title_x;
+            if beside || room >= SPEED_COLUMNS {
+                // Under the name they sit a little closer.
+                let (left, top, col_w, line) = if beside { (speeds_left, inner.center().y - 20.0, col_w, 24.0) } else { (title_x, inner.bottom() - 44.0, col_w.min(room / 3.0), 20.0) };
                 for (i, (label, value)) in speeds.iter().enumerate() {
-                    let at = pos2(speeds_left + col_w * i as f32, inner.center().y - 20.0);
+                    let at = pos2(left + col_w * i as f32, top);
                     ui.painter().text(at, Align2::LEFT_TOP, label.to_uppercase(), t.typography.body_s.font(), t.text_dim);
-                    ui.painter().text(at + vec2(0.0, 24.0), Align2::LEFT_TOP, value, t.typography.body_m.font(), t.text);
+                    ui.painter().text(at + vec2(0.0, line), Align2::LEFT_TOP, value, t.typography.body_m.font(), t.text);
                 }
+            } else {
+                // A narrow window: only the current speeds, one over the
+                // other, with the icons the sizes have.
+                for (i, (icon, value)) in [(icons::DOWNLOAD, &speeds[0].1), (icons::DRIVES, &speeds[2].1)].into_iter().enumerate() {
+                    let y = inner.bottom() - 34.0 + 22.0 * i as f32;
+                    w::icon_centered(ui.painter(), pos2(title_x + 8.0, y), icon, 16.0, t.text_dim);
+                    ui.painter().text(pos2(title_x + 22.0, y), Align2::LEFT_CENTER, value, t.typography.body_m.font(), t.text);
+                }
+            }
+            if beside {
                 let graph = Rect::from_min_max(pos2(speeds_left - 63.0 - 98.0, inner.top() + 11.0), pos2(speeds_left - 63.0, inner.bottom() - 11.0));
                 if graph.left() > title_x + 200.0 && !d.paused {
                     self.graph(ui, t, graph);
@@ -780,6 +800,14 @@ impl Downloads {
     /// Downloads running right now (not paused or finished).
     fn running<'a>(ctx: &'a Ctx<'_>) -> impl Iterator<Item = &'a model::DownloadStatus> + 'a {
         ctx.state.downloads.values().filter(|d| !d.paused && !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed))
+    }
+
+    /// A download's network speed now, its peak over the last minute and how
+    /// fast it writes to disk: labels and values.
+    fn speeds(&self, d: &model::DownloadStatus) -> [(&'static str, String); 3] {
+        let (net, disk) = if d.paused { (0, 0) } else { (d.speed, d.disk_speed) };
+        let peak = self.history.iter().map(|s| s.1).max().unwrap_or(0).max(d.speed);
+        [(t!("Current"), self.rate(net)), (t!("Peak"), self.rate(peak)), (t!("Disk"), format!("{}/s", ui::bytes(disk)))]
     }
 
     /// Note the current speed for the graph.
@@ -1037,6 +1065,21 @@ fn switch_row(ui: &mut Ui, t: &Theme, title: &str, about: &str, on: &mut bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speeds_are_the_network_now_its_peak_and_the_disk() {
+        let mut page = Downloads::new(Default::default());
+        page.history.push_back((0.0, 5 << 20, 0));
+        let mut d = model::DownloadStatus { speed: 3 << 20, disk_speed: 80 << 20, ..Default::default() };
+        let values = |page: &Downloads, d: &_| page.speeds(d).map(|s| s.1);
+        assert_eq!(values(&page, &d), ["3.0 MB/s", "5.0 MB/s", "80.0 MB/s"]);
+        // Bits are for the network only, like Steam.
+        page.settings.show_bits = true;
+        assert_eq!(values(&page, &d), ["25.2 Mbps", "41.9 Mbps", "80.0 MB/s"]);
+        page.settings.show_bits = false;
+        d.paused = true;
+        assert_eq!(values(&page, &d), ["0 B/s", "5.0 MB/s", "0 B/s"]);
+    }
 
     #[test]
     fn dismissed_entries_stay_hidden_after_reload_and_do_not_change_queue() {
