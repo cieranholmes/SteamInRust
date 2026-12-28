@@ -61,6 +61,13 @@ impl Track {
     pub fn seconds(&self, units: i64) -> f64 {
         units as f64 / self.timescale.max(1) as f64
     }
+    /// When a plain MP4's last picture ends, in seconds. An edit list can
+    /// delay the start, which makes this later than the media header's
+    /// duration. That one is only for files without a sample table.
+    pub fn end(&self) -> f64 {
+        let last = self.samples.iter().map(|s| self.pts(s) + self.seconds(s.duration.into())).fold(0.0, f64::max);
+        if last > 0.0 { last } else { self.duration as f64 / self.timescale.max(1) as f64 }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -601,6 +608,18 @@ mod tests {
         assert_eq!((s[1].offset, s[1].size, s[1].key), (data_off as usize + 5, 3, false));
         assert_eq!(t.pts(&s[0]), 4.0);
         assert_eq!(t.pts(&s[1]), 2.0);
+    }
+
+    #[test]
+    fn a_delayed_start_moves_the_end() {
+        // Steam's looping clips start 0.1 s late: the last picture is due
+        // after the header's duration, and the clip still has to end.
+        let sample = |dts| Sample { offset: 0, size: 1, dts, cts: 0, duration: 50, key: dts == 0 };
+        let mut t = Track { id: 1, timescale: 1000, codec: Codec::Other(*b"test"), width: 0, height: 0, delay: -100, duration: 100, samples: vec![sample(0), sample(50)], default_duration: 0, default_size: 0, default_flags: 0 };
+        assert_eq!(t.end(), 0.2);
+        assert!(t.samples.iter().all(|s| t.pts(s) < t.end()));
+        t.samples.clear();
+        assert_eq!(t.end(), 0.1);
     }
 
     #[test]

@@ -8,6 +8,9 @@ pub enum Block {
     Paragraph(Vec<(String, bool)>),
     Bullet(Vec<(String, bool)>),
     Image(String),
+    /// A short silent clip that plays in a loop, with the picture to show
+    /// until it does and its size in pixels.
+    Clip { mp4: String, poster: Option<String>, size: Option<(u32, u32)> },
     /// A YouTube video id.
     Video(String),
 }
@@ -52,6 +55,15 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     Some(rest[..rest.find('"')?].to_string())
 }
 
+/// A tag's `width` and `height`, which Steam writes without quotes.
+fn size(tag: &str) -> Option<(u32, u32)> {
+    let side = |name: &str| {
+        let value = tag.split_whitespace().find_map(|a| a.strip_prefix(name)?.strip_prefix('='))?;
+        value.trim_matches(['"', '/']).parse::<u32>().ok().filter(|n| (1..=8192).contains(n))
+    };
+    Some((side("width")?, side("height")?))
+}
+
 pub fn valid_http_url(raw: &str) -> Option<String> {
     let s = raw.trim();
     if s.chars().any(|c| c.is_control()) {
@@ -78,6 +90,11 @@ pub fn valid_http_url(raw: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+/// The clips come as WebM too, which the app's player can't play.
+fn is_mp4(url: &str) -> bool {
+    url.split(['?', '#']).next().is_some_and(|path| path.to_ascii_lowercase().ends_with(".mp4"))
+}
+
 pub fn valid_youtube_id(raw: &str) -> Option<&str> {
     let id = raw.trim();
     (!id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then_some(id)
@@ -90,6 +107,9 @@ pub fn parse(html: &str) -> Vec<Block> {
     let mut in_heading = false;
     let mut in_li = false;
     let mut buf = String::new();
+    // The `<video>` being read: (poster, MP4, size).
+    type OpenClip = (Option<String>, Option<String>, Option<(u32, u32)>);
+    let mut clip: Option<OpenClip> = None;
 
     fn push_text(runs: &mut Vec<(String, bool)>, buf: &mut String, bold: bool) {
         let t = decode(buf);
@@ -115,6 +135,14 @@ pub fn parse(html: &str) -> Vec<Block> {
             blocks.push(if li { Block::Bullet(r) } else { Block::Paragraph(r) });
         }
         runs.clear();
+    }
+    /// A clip that plays, else its still picture.
+    fn push_clip(blocks: &mut Vec<Block>, clip: Option<OpenClip>) {
+        match clip {
+            Some((poster, Some(mp4), size)) => blocks.push(Block::Clip { mp4, poster, size }),
+            Some((Some(poster), None, _)) => blocks.push(Block::Image(poster)),
+            _ => {}
+        }
     }
 
     let mut rest = html;
@@ -163,11 +191,18 @@ pub fn parse(html: &str) -> Vec<Block> {
                         blocks.push(Block::Image(src));
                     }
                 }
-                "video" if !closing => {
+                "video" => {
                     push_text(&mut runs, &mut buf, bold > 0);
                     flush(&mut blocks, &mut runs, in_li);
-                    if let Some(poster) = attr(tag, "poster").map(|s| decode(&s)).and_then(|s| valid_http_url(&s)) {
-                        blocks.push(Block::Image(poster));
+                    push_clip(&mut blocks, clip.take());
+                    if !closing {
+                        let url = |name| attr(tag, name).map(|s| decode(&s)).and_then(|s| valid_http_url(&s));
+                        clip = Some((url("poster"), url("src").filter(|u| is_mp4(u)), size(tag)));
+                    }
+                }
+                "source" => {
+                    if let Some((_, mp4 @ None, _)) = &mut clip {
+                        *mp4 = attr(tag, "src").map(|s| decode(&s)).and_then(|s| valid_http_url(&s)).filter(|u| is_mp4(u));
                     }
                 }
                 _ => {}
@@ -179,6 +214,7 @@ pub fn parse(html: &str) -> Vec<Block> {
     }
     push_text(&mut runs, &mut buf, bold > 0);
     flush(&mut blocks, &mut runs, in_li);
+    push_clip(&mut blocks, clip);
     blocks
 }
 
@@ -204,8 +240,28 @@ mod tests {
     }
 
     #[test]
-    fn parses_video_poster_as_image() {
-        let b = parse(r#"<p>Intro</p><video autoplay muted loop poster="https://shared.akamai.steamstatic.com/clip.jpg"><source src="https://shared.akamai.steamstatic.com/clip.mp4" type="video/mp4"></video><video poster="javascript:alert(1)"></video>"#);
-        assert_eq!(b, vec![Block::Paragraph(vec![("Intro".into(), false)]), Block::Image("https://shared.akamai.steamstatic.com/clip.jpg".into())]);
+    fn parses_looping_clips() {
+        // As Steam writes them (sizes without quotes, WebM first).
+        let b = parse(
+            r#"<p>Intro</p><p style="text-align: center"><span><video class="bb_img" autoplay muted loop playsinline poster="https://shared.akamai.steamstatic.com/clip.poster.avif?t=1" width=610 height=180 ><source src="https://shared.akamai.steamstatic.com/clip.webm?t=1" type="video/webm; codecs=vp9"><source src="https://shared.akamai.steamstatic.com/clip.mp4?t=1" type="video/mp4"></video></span></p><p>Outro</p>"#,
+        );
+        assert_eq!(
+            b,
+            vec![
+                Block::Paragraph(vec![("Intro".into(), false)]),
+                Block::Clip {
+                    mp4: "https://shared.akamai.steamstatic.com/clip.mp4?t=1".into(),
+                    poster: Some("https://shared.akamai.steamstatic.com/clip.poster.avif?t=1".into()),
+                    size: Some((610, 180)),
+                },
+                Block::Paragraph(vec![("Outro".into(), false)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clip_that_cannot_play_is_its_poster() {
+        let b = parse(r#"<video poster="https://a.example/p.jpg"><source src="https://a.example/c.webm"></video><video poster="javascript:alert(1)"><source src="file:///c.mp4"></video>"#);
+        assert_eq!(b, vec![Block::Image("https://a.example/p.jpg".into())]);
     }
 }

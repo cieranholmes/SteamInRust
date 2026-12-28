@@ -65,8 +65,8 @@ pub fn video_thread(sh: Arc<Shared>) {
         if track.as_ref().is_none_or(|(u, _)| *u != init_url) {
             match track_of(&init, true) {
                 Some(t) => {
-                    if p.single && t.duration > 0 {
-                        sh.lock().duration = t.duration as f64 / t.timescale.max(1) as f64;
+                    if p.single && t.end() > 0.0 {
+                        sh.lock().duration = t.end();
                     }
                     track = Some((init_url.clone(), t));
                 }

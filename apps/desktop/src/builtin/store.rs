@@ -1109,6 +1109,21 @@ pub fn blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], width: f32) {
                 ui.add(egui::Image::new(sized).max_width(max_w).corner_radius(t.corner_small()));
                 ui.add_space(6.0);
             }
+            Block::Clip { mp4, poster, size } => {
+                ui.add_space(6.0);
+                let (cw, ch) = size.map_or((16.0, 9.0), |(w, h)| (w as f32, h as f32));
+                let w_ = width.min(860.0).min(if size.is_some() { cw } else { f32::INFINITY });
+                let (r, _) = ui.allocate_exact_size(vec2(w_, w_ * ch / cw), Sense::hover());
+                // The still picture until the clip's first frame. Scrolled
+                // out of view, the clip stops.
+                if ui.is_rect_visible(r) && !crate::builtin::profile::paint_video(ui, r, mp4, t.corner_small()) {
+                    match poster {
+                        Some(p) => w::image_or_skeleton(ui, t, r, p, t.corner_small()),
+                        None => w::skeleton(ui, t, r, t.corner_small()),
+                    }
+                }
+                ui.add_space(6.0);
+            }
             Block::Video(id) => {
                 let Some(id) = crate::links::valid_youtube_id(id) else { continue };
                 ui.add_space(6.0);

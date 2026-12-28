@@ -104,11 +104,15 @@ fn worker(rx: &Mutex<Receiver<Job>>, entries: &Mutex<HashMap<String, Entry>>) {
 
 /// Decode, then shrink so the picture still covers (or fits in) `w`×`h`.
 fn decode(bytes: &[u8], cover: bool, w: u32, h: u32) -> Result<ColorImage, String> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    reader.limits(image_limits());
-    let img = reader.decode().map_err(|e| e.to_string())?;
+    let img = if crate::avif::is_avif(bytes) {
+        crate::avif::decode(bytes, MAX_IMAGE_DIM, MAX_IMAGE_ALLOC)?
+    } else {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?;
+        reader.limits(image_limits());
+        reader.decode().map_err(|e| e.to_string())?
+    };
     let (iw, ih) = (img.width().max(1), img.height().max(1));
     let (sx, sy) = (w as f32 / iw as f32, h as f32 / ih as f32);
     let scale = if cover { sx.max(sy) } else { sx.min(sy) };
@@ -204,6 +208,9 @@ mod tests {
         // Animations and huge draws stay plain.
         assert_eq!(ui::widgets::sized_url("https://x/a.gif", egui::vec2(10.0, 10.0), true), "https://x/a.gif");
         assert_eq!(ui::widgets::sized_url(url, egui::vec2(4000.0, 100.0), true), url);
+        // AVIF is only read at a size: a huge draw gets the largest one.
+        let avif = ui::widgets::sized_url("https://x/a.avif?t=1", egui::vec2(4000.0, 100.0), true);
+        assert_eq!(ui::widgets::parse_sized(&avif), Some(("https://x/a.avif?t=1", true, 2048, 128)));
     }
 
     fn png(w: u32, h: u32) -> Vec<u8> {

@@ -51,12 +51,13 @@ fn final_status(status: reqwest::StatusCode) -> bool {
 }
 
 /// Whether bytes look like a picture the app can show (JPEG, PNG, GIF,
-/// WebP, BMP, ICO or SVG), so a broken file is fetched again.
+/// WebP, AVIF, BMP, ICO or SVG), so a broken file is fetched again.
 fn looks_like_picture(b: &[u8]) -> bool {
     b.starts_with(&[0xFF, 0xD8, 0xFF])
         || b.starts_with(b"\x89PNG")
         || b.starts_with(b"GIF8")
         || (b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP")
+        || crate::avif::is_avif(b)
         || b.starts_with(b"BM")
         || b.starts_with(&[0, 0, 1, 0])
         || std::str::from_utf8(&b[..b.len().min(512)]).is_ok_and(|s| s.contains("<svg"))

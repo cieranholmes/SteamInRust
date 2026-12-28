@@ -359,7 +359,10 @@ fn step(px: f32) -> Option<u32> {
 /// Animations, unknown formats and very large draws keep the plain URL.
 pub fn sized_url(url: &str, px: Vec2, cover: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
-    let still = [".jpg", ".jpeg", ".png"].iter().any(|e| path.ends_with(e));
+    // Only the sized loader reads AVIF, so those never keep the plain URL.
+    let avif = path.ends_with(".avif");
+    let still = avif || [".jpg", ".jpeg", ".png"].iter().any(|e| path.ends_with(e));
+    let step = |px| step(px).or(avif.then_some(STEPS[STEPS.len() - 1]));
     match (still, step(px.x), step(px.y)) {
         (true, Some(w), Some(h)) if url.starts_with("http") && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
         _ => url.to_string(),

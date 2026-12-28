@@ -24,6 +24,8 @@ eframe.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 image.workspace = true
+avif-parse.workspace = true
+re_rav1d.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -59,5 +61,6 @@ sonypad.workspace = true
 winresource = "0.1"
 
 [dev-dependencies]
+base64.workspace = true
 # Reads settings the way eframe saves them (tests).
 ron = "0.12"
