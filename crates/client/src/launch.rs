@@ -720,7 +720,11 @@ pub fn wait_game(app_id: AppId, mut child: Child, _dir: &Path) -> AppId {
 /// `HKCU\Software\Valve\Steam\ActiveProcess`: steam_api reads the steamclient
 /// path (`SteamClientDll64`) and Steam's process id (`pid`, must be alive)
 /// from here.
+#[cfg(not(test))]
 const ACTIVE: &str = "Software\\Valve\\Steam\\ActiveProcess";
+/// Tests write to a key of their own, never to Steam's.
+#[cfg(test)]
+const ACTIVE: &str = "Software\\SteamInRustSwapTest\\ActiveProcess";
 
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -747,16 +751,20 @@ struct Swap {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 static SWAP: Mutex<Option<Swap>> = Mutex::new(None);
 
-/// Point steam_api at our DLL (64-bit or 32-bit) for one launch.
+/// Point steam_api at our DLL (64-bit or 32-bit) for one launch. `other` is
+/// our DLL of the other bitness, if there is one: what Steam starts may be a
+/// launcher whose game isn't built like it. Batman: Arkham Asylum's Advanced
+/// Launcher is 64-bit and starts the 32-bit game, which then loaded Valve's
+/// DLL and said "You must be logged into Steam to play".
 /// macOS: answer Steam's "where is Steam" service with our library instead
 /// (see ipctool.rs); the same begin / loaded / exited steps as the registry.
 #[cfg(target_os = "macos")]
-pub fn swap_begin(token: &str, dll: &Path, _is64: bool, _account_id: u32) -> Result<(), String> {
+pub fn swap_begin(token: &str, dll: &Path, _is64: bool, _other: Option<&Path>, _account_id: u32) -> Result<(), String> {
     crate::ipctool::begin(token, dll)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn swap_begin(token: &str, dll: &Path, is64: bool, account_id: u32) -> Result<(), String> {
+pub fn swap_begin(token: &str, dll: &Path, is64: bool, other: Option<&Path>, account_id: u32) -> Result<(), String> {
     // The game checks that the process we put in `pid` runs. Not fatal: some
     // games start without that answer.
     #[cfg(windows)]
@@ -775,25 +783,27 @@ pub fn swap_begin(token: &str, dll: &Path, is64: bool, account_id: u32) -> Resul
         pending: Default::default(),
         running: Default::default(),
     });
-    let dll = dll.to_string_lossy().into_owned();
-    let pid = std::process::id();
-    win::set_string(ACTIVE, if is64 { "SteamClientDll64" } else { "SteamClientDll" }, &dll)?;
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let value = |is64: bool| if is64 { "SteamClientDll64" } else { "SteamClientDll" };
+    let (dll, pid) = (path(dll), std::process::id());
+    win::set_string(ACTIVE, value(is64), &dll)?;
+    // Not fatal: only a launcher's game may need it.
+    let other = other.map(path).filter(|o| win::set_string(ACTIVE, value(!is64), o).inspect_err(|e| tracing::warn!("games started by a launcher may not find Steam: {e}")).is_ok());
     win::set_dword(ACTIVE, "pid", pid)?;
     win::set_dword(ACTIVE, "ActiveUser", account_id)?;
     state.ours.pid = Some(pid);
     state.ours.user = Some(account_id);
-    if is64 {
-        state.ours.dll64 = Some(dll);
-    } else {
-        state.ours.dll32 = Some(dll);
-    }
+    let (dll64, dll32) = if is64 { (Some(dll), other) } else { (other, Some(dll)) };
+    // Another launch may have set one we have no DLL for now.
+    state.ours.dll64 = dll64.or(state.ours.dll64.take());
+    state.ours.dll32 = dll32.or(state.ours.dll32.take());
     state.pending.insert(token.to_string());
     state.running.insert(token.to_string());
     Ok(())
 }
 
-/// The game loaded our DLL (or never will): put the DLL path back right
-/// away so nothing else picks it up. Steam's process id stays ours while
+/// The game loaded our DLL (macOS: or never will): put the DLL path back
+/// right away so nothing else picks it up. Steam's process id stays ours while
 /// our games run, unless the official client is running.
 pub fn swap_loaded(token: &str) {
     #[cfg(target_os = "macos")]
@@ -1784,6 +1794,40 @@ mod tests {
         assert_eq!(OUR_STEAM.lock().unwrap().launches, 1);
         drop(launch);
         assert_eq!(OUR_STEAM.lock().unwrap().launches, 0);
+    }
+
+    /// Batman: Arkham Asylum's Advanced Launcher: a 64-bit launcher that
+    /// starts the 32-bit game. Both must find our DLL.
+    #[cfg(windows)]
+    #[test]
+    fn a_launch_covers_games_of_the_other_bitness() {
+        let string = |name| win::reg_string(ACTIVE, name);
+        let dword = |name| win::reg_dword(ACTIVE, name);
+        let (valve64, valve32) = (r"C:\Steam\steamclient64.dll", r"C:\Steam\steamclient.dll");
+        let (ours64, ours32) = (Path::new(r"C:\SIR\steamclient64.dll"), Path::new(r"C:\SIR\steamclient32.dll"));
+        win::set_string(ACTIVE, "SteamClientDll64", valve64).unwrap();
+        win::set_string(ACTIVE, "SteamClientDll", valve32).unwrap();
+        win::set_dword(ACTIVE, "pid", 0).unwrap();
+        win::set_dword(ACTIVE, "ActiveUser", 0).unwrap();
+
+        for (dll, is64, other) in [(ours64, true, ours32), (ours32, false, ours64)] {
+            swap_begin("swap-test", dll, is64, Some(other), 42).unwrap();
+            assert_eq!(string("SteamClientDll64").as_deref(), ours64.to_str());
+            assert_eq!(string("SteamClientDll").as_deref(), ours32.to_str());
+            assert_eq!((dword("pid"), dword("ActiveUser")), (Some(std::process::id()), Some(42)));
+            // Both go back once the game has loaded ours.
+            swap_loaded("swap-test");
+            assert_eq!((string("SteamClientDll64").as_deref(), string("SteamClientDll").as_deref()), (Some(valve64), Some(valve32)));
+            swap_exited("swap-test");
+            assert_eq!((dword("pid"), dword("ActiveUser")), (Some(0), Some(0)));
+        }
+
+        // Only one DLL shipped: the other value stays Valve's.
+        swap_begin("swap-test", ours64, true, None, 42).unwrap();
+        assert_eq!((string("SteamClientDll64").as_deref(), string("SteamClientDll").as_deref()), (ours64.to_str(), Some(valve32)));
+        swap_exited("swap-test");
+        assert_eq!(string("SteamClientDll64").as_deref(), Some(valve64));
+        let _ = Command::new("reg").args(["delete", r"HKCU\Software\SteamInRustSwapTest", "/f"]).output();
     }
 
     #[test]

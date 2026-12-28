@@ -33,23 +33,27 @@ one right (`crates/client/src/process_access.rs`).
 Valve's). For a launch, SteamInRust:
 
 1. registers a one-time token on its pipe (`\\.\pipe\steaminrust-<pid>-…`);
-2. points `SteamClientDll64` (64-bit games) or `SteamClientDll` (32-bit
-   games) at its DLL, sets `pid` to itself and
-   `ActiveUser` to your account (old values are saved);
+2. points `SteamClientDll64` (read by 64-bit games) and `SteamClientDll`
+   (read by 32-bit games) at its DLLs, sets `pid` to itself and
+   `ActiveUser` to your account (old values are saved). Both, because the
+   program it starts may be a launcher of the other bitness (Batman: Arkham
+   Asylum's 64-bit Advanced Launcher starts the 32-bit game);
 3. starts the game with `SteamAppId`, `SteamGameId`, `SteamClientLaunch=1`
    and `STEAMINRUST_IPC=<pipe>|<token>`, with SteamInRust's folder first on
    `PATH` and the DLL shipped under Valve's names (`steamclient64.dll` for
    64-bit games, `steamclient.dll` for 32-bit ones), so games that call
    `LoadLibrary("steamclient64.dll")` by bare name find ours too;
-4. puts Valve's DLL path back as soon as the game has connected (or after
-   5 minutes, for games that never use Steam), and the rest when the game
-   closes. Values the official client
-   changed in between are left alone. A crash is repaired at the next
-   sign-in.
+4. puts Valve's DLL paths back shortly after the game has connected, and the
+   rest when the game closes. There is no time limit before that, because a
+   launcher can stay open for long before it starts the game; a game that
+   never uses Steam gives the paths back when it closes. (On macOS the
+   limit is 5 minutes, since Valve's client needs the service name we
+   answer.) Values the official client changed in between are left alone. A
+   crash is repaired at the next sign-in.
 
 The DLL answers from what the app sends over the pipe, using the app's own
 connection to Steam. Loaded into any process **without** the token (for
-example a game the official client starts while the registry briefly points
+example a game the official client starts while the registry points
 at us), it loads Valve's real `steamclient64.dll` and forwards every call, so
 that game talks to real Steam.
 

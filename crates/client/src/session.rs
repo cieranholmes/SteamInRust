@@ -3471,8 +3471,10 @@ async fn reload_achievements(conn: Connection, me: SteamId, app_id: AppId, langu
                 let token = self.ipc.register(app_id);
                 let is64 = launch::exe_is_64bit(app, dir, args.launch_index).unwrap_or(true);
                 let dll = launch::steamclient_dll(is64);
+                // This may be a launcher whose game has the other bitness.
+                let other = launch::steamclient_dll(!is64);
                 let account_id = model::account_id(self.me);
-                let swapped = dll.as_deref().ok_or_else(|| "steamclient DLL missing".to_string()).and_then(|d| launch::swap_begin(&token, d, is64, account_id));
+                let swapped = dll.as_deref().ok_or_else(|| "steamclient DLL missing".to_string()).and_then(|d| launch::swap_begin(&token, d, is64, other.as_deref(), account_id));
                 let started = swapped.and_then(|_| launch::spawn_with_steamclient(app, dir, args, &self.ipc.env_value(&token), &self.account));
                 match started {
                     Ok(child) => {
@@ -3482,7 +3484,12 @@ async fn reload_achievements(conn: Connection, me: SteamId, app_id: AppId, langu
                         } else {
                             self.friend_updates.remove(&app_id);
                         }
-                        // A game that never loads the DLL mustn't keep it in the registry.
+                        // Windows: no time limit. The player may stay in a launcher as
+                        // long as they like (Arkham Asylum's Advanced Launcher) before
+                        // the game looks for our DLL; closing it puts Valve's back.
+                        // macOS: a game that never loads ours mustn't keep the service
+                        // name, which Valve's client needs when it starts.
+                        #[cfg(target_os = "macos")]
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_secs(300)).await;
                             launch::swap_loaded(&token);
