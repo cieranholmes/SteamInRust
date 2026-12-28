@@ -238,6 +238,7 @@ impl Library {
             app_id: e.app_id,
             name: e.name,
             installed: e.installed.is_some(),
+            ready: self.counts_as_ready(e),
             played: e.installed.and_then(|g| g.last_played).is_some_and(|t| t > 0)
                 || self.play_history.get(&e.app_id).is_some_and(|g| g.last_played.is_some_and(|t| t > 0) || g.minutes > 0),
             runs_here: o.is_none_or(client::compat::playable_here),

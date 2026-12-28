@@ -306,6 +306,8 @@ pub struct GameFacts<'a> {
     pub app_id: model::AppId,
     pub name: &'a str,
     pub installed: bool,
+    /// Listed under "Ready to play": installed, or on its way.
+    pub ready: bool,
     pub played: bool,
     /// Runs on this computer's system.
     pub runs_here: bool,
@@ -388,7 +390,8 @@ impl DynamicFilter {
         };
         let cat = |c: u32| g.categories.contains(&c);
         let ok = group(PLAY_STATE, &|o| match o {
-            1 | 2 => g.installed,
+            1 => g.installed,
+            2 => g.ready,
             3 => g.played,
             4 => !g.played,
             5 => g.runs_here,
@@ -610,6 +613,11 @@ mod tests {
         let game = GameFacts { name: "Portal 2", installed: true, categories: &[2, 28], tags: &[1664], deck: 3, ..Default::default() };
         assert!(installed.matches(&game));
         assert!(!installed.matches(&GameFacts { installed: false, ..game.clone() }));
+        // "Ready to play" also has the games still downloading.
+        let ready = DynamicFilter::parse(&blank.replace(r#""rgOptions":[1]"#, r#""rgOptions":[2]"#)).unwrap();
+        let downloading = GameFacts { installed: false, ready: true, ..game.clone() };
+        assert!(ready.matches(&downloading) && !installed.matches(&downloading));
+        assert!(!ready.matches(&GameFacts { ready: false, ..downloading.clone() }));
 
         // Features, all of (controller and single-player), and a tag.
         let spec = blank.replace(r#"{"rgOptions":[1],"bAcceptUnion":false},{"rgOptions":[],"bAcceptUnion":false},{"rgOptions":[],"bAcceptUnion":false},{"rgOptions":[],"bAcceptUnion":false}"#, r#"{"rgOptions":[],"bAcceptUnion":false},{"rgOptions":[1,7],"bAcceptUnion":false},{"rgOptions":[],"bAcceptUnion":false},{"rgOptions":[1664],"bAcceptUnion":true}"#);
