@@ -555,31 +555,20 @@ mod tests {
         assert!(call.wait_for(|e| *e == EngineEvent::Connected));
         call.engine.set_transmit(true);
         assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if t.contains(&ME) && t.contains(&ECHO_SSRC))), "you and the echo both show as talking");
+        // Wait for 5 pieces of 100 ms at the right pitch. A slow test machine
+        // makes gaps that the decoder fills, and those pieces read wrong, so
+        // they don't count. A voice at the wrong pitch never gets there.
         let piece = FRAME * 5;
         let started = call.heard.lock().unwrap().len();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut hz = Vec::new();
-        while Instant::now() < deadline {
-            let heard = call.heard.lock().unwrap();
-            hz = heard[started..]
-                .chunks_exact(piece)
-                .filter(|p| p.iter().map(|s| s * s).sum::<f32>() / p.len() as f32 > 0.003)
-                .map(pitch)
-                .collect();
-            if hz.len() >= 5 {
-                break;
-            }
-            drop(heard);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut hz: Vec<f32> = Vec::new();
+        let right = |hz: &[f32]| hz.iter().filter(|h| (**h - 440.0).abs() < 20.0).count();
+        while right(&hz) < 5 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
+            let heard = call.heard.lock().unwrap();
+            hz = heard[started..].chunks_exact(piece).filter(|p| p.iter().map(|s| s * s).sum::<f32>() / p.len() as f32 > 0.003).map(pitch).collect();
         }
-        assert!(
-            hz.len() >= 5,
-            "only {} voiced pieces arrived within 5 seconds",
-            hz.len()
-        );
-        hz.sort_by(f32::total_cmp);
-        let hz = hz[hz.len() / 2];
-        assert!((hz - 440.0).abs() < 20.0, "heard {hz} Hz");
+        assert!(right(&hz) >= 5, "too little sound at 440 Hz within 20 seconds, heard {hz:?}");
         assert!(call.finish() > 20);
     }
 

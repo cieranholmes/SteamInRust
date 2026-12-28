@@ -71,8 +71,9 @@ impl Speaker {
                 self.concealed = 0;
                 return false;
             }
+            // Keep waiting for the same packet. Moving on would throw away
+            // every late packet, and one delay would become a long hole.
             self.concealed += 1;
-            self.next = Some(next + 1);
             self.decoder.conceal(&mut pcm)
         } else {
             // A packet is missing but later ones are here.
@@ -292,6 +293,42 @@ mod tests {
         }
         let around_gap = &heard[FRAME * 29..FRAME * 35];
         assert!(around_gap.chunks(FRAME).all(|f| loudness(f) > 0.05), "a silent hole in the sound");
+    }
+
+    #[test]
+    fn late_packets_are_played_not_thrown_away() {
+        // From the 20th packet on, everything arrives 60 ms later than before.
+        let (ps, late) = (packets(440.0, 60), 3);
+        let mut m = Mixer::new(1.0);
+        let mut heard = Vec::new();
+        for t in 0..60 {
+            if t < 20 {
+                m.push(1, t as u64, &ps[t]);
+            } else if t >= 20 + late {
+                m.push(1, (t - late) as u64, &ps[t - late]);
+            }
+            heard.extend(pull_all(&mut m, 1));
+        }
+        assert!(heard[FRAME * 5..].chunks(FRAME).all(|f| loudness(f) > 0.02), "a silent hole in the sound");
+    }
+
+    #[test]
+    fn a_slow_sender_is_heard_without_holes() {
+        // Their clock is behind ours: 10 packets for every 11 frames we play.
+        let ps = packets(440.0, 200);
+        let mut m = Mixer::new(1.0);
+        let mut heard = Vec::new();
+        let mut sent = 0;
+        for t in 0..220 {
+            while sent < t * 10 / 11 {
+                m.push(1, sent as u64, &ps[sent]);
+                sent += 1;
+            }
+            heard.extend(pull_all(&mut m, 1));
+        }
+        assert!(heard[FRAME * 5..].chunks(FRAME).all(|f| loudness(f) > 0.02), "a silent hole in the sound");
+        let hz = pitch(&heard[FRAME * 5..]);
+        assert!((hz - 440.0).abs() < 12.0, "heard {hz} Hz");
     }
 
     #[test]
