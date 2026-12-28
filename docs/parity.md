@@ -253,6 +253,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | Settings: account, friends (with voice: microphone, speakers, push-to-talk), security, notifications, interface, appearance, store, library, downloads, storage, cloud, compatibility (Steam Play, on a Mac), in game, accessibility, plugins | Done |
 | Themes: full skins with their own colors, fonts, images, icons, control styles and layout. Built in: **SteamInRust** (the default, after [Juxtopposed's Steam Redesign](https://www.figma.com/community/file/1302616100790619521/steam-redesign)) and **Classic** (the look before it). Your own themes load from a folder ([docs/themes.md](themes.md)) | Done. People upgrading are asked once whether to try the new look. There's no theme store yet |
 | Accent color, UI scale | Done |
+| Drag the header's sections (Store, Library, Community, you, …) into the order you want | Done, kept across restarts. The SteamInRust menu always stays first |
 | English, Russian, Simplified Chinese, Spanish, Brazilian Portuguese, German and French, picked from the system language | Done |
 | Installer, uninstaller, background updates checked with SHA-256 | Done. One download at a time; it continues after a restart or a dropped connection, and old installers are deleted. On a Mac: a disk image, and the app replaces itself on update |
 | Copy, cut and paste in every text field, with a right-click menu | Done |

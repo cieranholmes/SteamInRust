@@ -109,6 +109,9 @@ pub struct Prefs {
     /// Hide bell notifications at or before this Unix timestamp ("Clear all").
     #[serde(default)]
     pub cleared_notifications_at: u64,
+    /// The header's sections in the order the user dragged them into, by
+    /// page; empty until then (each look has its own order).
+    pub section_order: Vec<String>,
 }
 
 /// `--offscreen`: keep the window far off the screen (previews and
@@ -239,6 +242,7 @@ impl Default for Prefs {
             client_look_started: false,
             fps_corner: Default::default(),
             cleared_notifications_at: 0,
+            section_order: Vec::new(),
         }
     }
 }
@@ -1686,9 +1690,9 @@ impl eframe::App for SteamApp {
 
 impl SteamApp {
     /// What the user picked about the app's look: the theme, their accent
-    /// colors and roundness, and the interface size.
+    /// colors and roundness, the interface size, and the sections' order.
     fn look_key(&self) -> String {
-        format!("{:?}|{:?}|{}|{}", self.prefs.skin, self.prefs.previous_skin, self.prefs.zoom, self.prefs.new_look_offered)
+        format!("{:?}|{:?}|{}|{}|{:?}", self.prefs.skin, self.prefs.previous_skin, self.prefs.zoom, self.prefs.new_look_offered, self.prefs.section_order)
     }
 
     /// Save the settings right away once a change to the look settles
@@ -1988,6 +1992,17 @@ mod prefs_tests {
         let again = ron::ser::to_string(&prefs).unwrap();
         assert!(!again.contains("legacy"), "{again}");
         assert!(again.contains("skin"));
+    }
+
+    /// The order the header's sections were dragged into is there after a
+    /// restart, and settings from before it load with the usual order.
+    #[test]
+    fn the_order_of_the_sections_is_saved() {
+        let mut prefs = Prefs::default();
+        prefs.section_order = vec!["library".into(), "store".into()];
+        assert_eq!(prefs.clone_for_test().section_order, prefs.section_order);
+        let old: Prefs = ron::from_str("(zoom:1.25)").unwrap();
+        assert!(old.section_order.is_empty());
     }
 }
 

@@ -240,6 +240,9 @@ Top bar (Figma `333:2433` "client", top 59 px; `header.png`):
   the Plugins menu. The open section is in `accent`. They space out up to the
   design's 66 px as the window widens, and drop to a smaller size on narrow
   windows. `shell::section_of(page)` says which section a page belongs to.
+- Dragging a section along the header moves it, in every look
+  (`shell_order.rs`). The order is saved in `Prefs::section_order`. The arrows
+  and the logo aren't part of it and always come first. Escape cancels.
 - Resting the pointer on a section opens its menu of shortcuts (Figma
   `18:295`, `18:798`, `18:847`, `18:894`), e.g. Store: Home, Browse,
   Discovery queue, Wishlist, Cart.

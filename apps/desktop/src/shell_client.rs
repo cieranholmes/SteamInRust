@@ -297,29 +297,44 @@ fn sections(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action
     }
     let current = current_section(app);
     let c = t.components.section_tab.clone();
-    // Store, Library, Community and you, then pages extensions add.
-    let items = nav_items(app);
+    // Store, Library, Community and you, then pages extensions add; or the
+    // order the user dragged them into.
+    let mut items = nav_items(app);
     let place = |id: &str| ["store", "library", crate::builtin::community_home::PAGE, "profile"].iter().position(|p| *p == id).unwrap_or(9);
-    let mut tabs: Vec<_> = items.into_iter().filter(|(id, _, _)| id != "downloads").collect();
-    tabs.sort_by_key(|(id, _, _)| place(id));
+    if app.prefs.section_order.is_empty() {
+        items.sort_by_key(|(id, _, _)| place(id));
+    }
+    let all: Vec<String> = items.iter().map(|(id, _, _)| id.clone()).collect();
+    let mut strip = order::Strip::new(ui);
     let mut x = full.left() + t.px(76.0);
-    for (id, label, _) in tabs {
+    for (id, label, _) in items.into_iter().filter(|(id, _, _)| id != "downloads") {
         let open = current == section_of(&id) || (id == "library" && current == "downloads");
         let label = if c.uppercase { label.to_uppercase() } else { label };
         let look = |hover: f32| t.look(&c, ui::theme::Interact { hover, selected: open, ..Default::default() }).text;
-        let r = text_link(ui, &id, pos2(x, y), &label, font(t, &c, 17.0), vec2(t.px(10.0), t.px(6.0)), look);
-        if r.rect.right() > full.right() - t.px(8.0) {
+        let limit = full.right() - t.px(8.0);
+        let r = strip.tab(ui, &id, |ui| {
+            let r = text_link(ui, &id, pos2(x, y), &label, font(t, &c, 17.0), vec2(t.px(10.0), t.px(6.0)), look).interact(Sense::click_and_drag());
+            if open && r.rect.right() <= limit {
+                let y = full.top() + t.px(55.0);
+                ui.painter().rect_filled(Rect::from_min_max(pos2(r.rect.left(), y), pos2(r.rect.right(), y + t.px(3.0))), CornerRadius::same(2), look(0.0));
+            }
+            r
+        });
+        if r.rect.right() > limit {
             break;
-        }
-        if open {
-            let y = full.top() + t.px(55.0);
-            ui.painter().rect_filled(Rect::from_min_max(pos2(r.rect.left(), y), pos2(r.rect.right(), y + t.px(3.0))), CornerRadius::same(2), look(0.0));
         }
         x = r.rect.right() + t.px(20.0);
         if r.clicked() {
             actions.push(Action::Navigate { page: id.clone(), arg: None });
         }
-        section_menu(app, ui, t, &id, &r, actions);
+        if strip.dragging() {
+            close_section_menu(ui, &id);
+        } else {
+            section_menu(app, ui, t, &id, &r, actions);
+        }
+    }
+    if let Some(order) = strip.finish(ui, &app.prefs.section_order, &all) {
+        app.prefs.section_order = order;
     }
 }
 

@@ -13,6 +13,8 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "shell_client.rs"]
 mod like_client;
+#[path = "shell_order.rs"]
+mod order;
 
 /// The main window, laid out by the theme ([`ui::theme::Layout`]): the top
 /// bar (sections, friends, notifications, account, window buttons), the
@@ -189,8 +191,8 @@ fn sz(t: &Theme, px: f32) -> f32 {
 }
 
 /// The main sections, in the design's order: Store, Community, you,
-/// Library, Downloads; then pages extensions add as main pages.
-/// (id, label, icon)
+/// Library, Downloads; then pages extensions add as main pages. Or in the
+/// order the user dragged them into. (id, label, icon)
 fn nav_items(app: &SteamApp) -> Vec<(String, String, String)> {
     let pages = app.registry.pages();
     let name = if app.state.persona_name.is_empty() { app.state.account.clone() } else { app.state.persona_name.clone() };
@@ -210,6 +212,7 @@ fn nav_items(app: &SteamApp) -> Vec<(String, String, String)> {
     for p in pages.iter().filter(|p| p.placement == Placement::Main && !order.contains(&p.id.as_str()) && p.id != "community") {
         tabs.push((p.id.clone(), i18n::tr_dyn(&p.title), p.icon.clone()));
     }
+    order::arrange(&mut tabs, &app.prefs.section_order, |(id, _, _)| id);
     tabs
 }
 
@@ -412,7 +415,11 @@ fn top_bar(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
     let current = current_section(app);
     let mut tabs: Vec<(String, String)> = nav_items(app).into_iter().map(|(id, label, _)| (id, label)).collect();
     let plugin_pages: Vec<_> = pages.iter().filter(|p| p.placement == Placement::Apps).collect();
-    let plugins_label = format!("{} {}", t!("Plugins"), icons::CARET_DOWN);
+    if !plugin_pages.is_empty() {
+        tabs.push((order::PLUGINS_MENU.into(), format!("{} {}", t!("Plugins"), icons::CARET_DOWN)));
+        order::arrange(&mut tabs, &app.prefs.section_order, |(id, _)| id);
+    }
+    let all: Vec<String> = tabs.iter().map(|(id, _)| id.clone()).collect();
 
     // Spread the sections out: 66 px apart in the design, closer (and a
     // size smaller) when the window is narrow.
@@ -427,12 +434,9 @@ fn top_bar(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
         if tabs.iter().any(|(id, _)| id == "downloads") {
             sum += downloads_extra(app);
         }
-        if !plugin_pages.is_empty() {
-            sum += width(&plugins_label);
-        }
         sum
     };
-    let count = |tabs: &[(String, String)]| (tabs.len() + usize::from(!plugin_pages.is_empty())) as f32;
+    let count = |tabs: &[(String, String)]| tabs.len() as f32;
     let full_size = t.font_of(section).size;
     let mut size = full_size;
     let mut used = measure(&tabs, size);
@@ -454,29 +458,40 @@ fn top_bar(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
     let count = count(&tabs) as usize;
     let gap = ((room - used) / count.max(1) as f32).clamp(14.0, 66.0);
 
+    // Drag one to move it (the arrows and the logo aren't part of this).
+    let mut strip = order::Strip::new(ui);
     for (id, label) in &tabs {
         if ui.available_width() < gap + 40.0 {
             break;
         }
         ui.add_space(gap);
-        let r = w::section_tab_sized(ui, t, label, current == section_of(id), t.layout.top_bar_height, size);
-        let r = if id == "downloads" { downloads_status(app, ui, t, r) } else { r };
+        let plugins = id == order::PLUGINS_MENU;
+        let open = if plugins { plugin_pages.iter().any(|p| p.id == app.prefs.page) } else { current == section_of(id) };
+        let r = strip.tab(ui, id, |ui| {
+            let r = w::section_tab_sized(ui, t, label, open, t.layout.top_bar_height, size).interact(Sense::click_and_drag());
+            if id == "downloads" { downloads_status(app, ui, t, r) } else { r }
+        });
+        if plugins {
+            egui::Popup::menu(&r).width(220.0).show(|ui| {
+                for p in &plugin_pages {
+                    if w::menu_item(ui, t, &p.icon, &p.title).clicked() {
+                        actions.push(Action::Navigate { page: p.id.clone(), arg: None });
+                    }
+                }
+            });
+            continue;
+        }
         if r.clicked() {
             actions.push(Action::Navigate { page: id.clone(), arg: None });
         }
-        section_menu(app, ui, t, id, &r, actions);
+        if strip.dragging() {
+            close_section_menu(ui, id);
+        } else {
+            section_menu(app, ui, t, id, &r, actions);
+        }
     }
-    if !plugin_pages.is_empty() && ui.available_width() >= gap + 40.0 {
-        ui.add_space(gap);
-        let active = plugin_pages.iter().any(|p| p.id == app.prefs.page);
-        let resp = w::section_tab_sized(ui, t, &plugins_label, active, t.layout.top_bar_height, size);
-        egui::Popup::menu(&resp).width(220.0).show(|ui| {
-            for p in &plugin_pages {
-                if w::menu_item(ui, t, &p.icon, &p.title).clicked() {
-                    actions.push(Action::Navigate { page: p.id.clone(), arg: None });
-                }
-            }
-        });
+    if let Some(order) = strip.finish(ui, &app.prefs.section_order, &all) {
+        app.prefs.section_order = order;
     }
 }
 
@@ -517,7 +532,7 @@ fn section_menu(app: &mut SteamApp, ui: &mut Ui, t: &Theme, section: &str, tab: 
         ],
         _ => return,
     };
-    let id = egui::Id::unique(("section-menu", section));
+    let id = section_menu_id(section);
     let Some(area) = hover_popup(ui, id, t, tab, |ui| {
         let mut picked = None;
         for (icon, label, page, arg) in &items {
@@ -538,6 +553,19 @@ fn section_menu(app: &mut SteamApp, ui: &mut Ui, t: &Theme, section: &str, tab: 
         // Closed until the pointer leaves the tab and the menu.
         ui.data_mut(|d| d.insert_temp(id.with("dismissed"), true));
     }
+}
+
+fn section_menu_id(section: &str) -> egui::Id {
+    egui::Id::unique(("section-menu", section))
+}
+
+/// Close a section's menu until the pointer leaves the section.
+fn close_section_menu(ui: &Ui, section: &str) {
+    let id = section_menu_id(section);
+    ui.data_mut(|d| {
+        d.remove::<Rect>(id.with("rect"));
+        d.insert_temp(id.with("dismissed"), true);
+    });
 }
 
 /// A menu shown while the pointer is on `anchor` or on the menu itself,
@@ -631,7 +659,7 @@ fn downloads_status(app: &SteamApp, ui: &mut Ui, t: &Theme, tab: egui::Response)
     let Some((id, fraction, paused)) = active_download(app) else {
         return if waiting > 0 { tab.on_hover_text(t!("{n} queued", n = waiting)) } else { tab };
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(56.0, t.layout.top_bar_height), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(56.0, t.layout.top_bar_height), Sense::click_and_drag());
     let c = egui::pos2(rect.left() + 4.0 + 7.5, rect.center().y);
     w::progress_ring(ui.painter(), t, c, 7.5, fraction);
     let pct = format!("{:.0}%", fraction * 100.0);
