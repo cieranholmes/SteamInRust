@@ -277,7 +277,8 @@ enum MenuAct {
 enum Filter {
     #[default]
     All,
-    /// Ready to play: installed games only.
+    /// Ready to play: installed games, and the ones on their way (see
+    /// [`Library::counts_as_ready`]).
     Installed,
 }
 
@@ -362,11 +363,6 @@ pub(crate) enum MainAction {
     Unavailable,
 }
 
-/// Installed, or a non-Steam game: Play works right away.
-fn ready_to_play(e: &Entry) -> bool {
-    e.installed.is_some() || is_shortcut(e.app_id)
-}
-
 pub(crate) fn setup_state(ctx: &Ctx, id: AppId, installed: bool) -> Setup {
     if let Some(d) = ctx.state.downloads.get(&id).filter(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed)) {
         return Setup::Downloading(d.clone());
@@ -379,7 +375,8 @@ pub(crate) fn setup_state(ctx: &Ctx, id: AppId, installed: bool) -> Setup {
 
 #[derive(Default)]
 pub struct Library {
-    /// This frame's downloads (paused?) and queue, for the right-click menu.
+    /// This frame's downloads (paused?) and queue, for the right-click menu
+    /// and "Ready to play".
     downloading: HashMap<AppId, bool>,
     queued: BTreeSet<AppId>,
     rt: Option<tokio::runtime::Handle>,
@@ -1322,6 +1319,12 @@ impl Library {
         self.filtered_in(ctx.state, ctx.local, self.filter)
     }
 
+    /// Whether a game is listed under "Ready to play": you can play it now,
+    /// or it's downloading or waiting to, so it's there from the start.
+    pub(super) fn counts_as_ready(&self, e: &Entry) -> bool {
+        views::ready(e) || self.downloading.contains_key(&e.app_id) || self.queued.contains(&e.app_id)
+    }
+
     /// Match the search and filters before applying a view's own ordering.
     fn matching<'a>(&self, state: &'a client::State, local: &'a local::LocalState, filter: Filter) -> Vec<Entry<'a>> {
         let mut items = entries(state, local);
@@ -1331,7 +1334,7 @@ impl Library {
             (q.is_empty() || e.name.to_lowercase().contains(&q))
                 && match filter {
                     Filter::All => true,
-                    Filter::Installed => e.installed.is_some() || is_shortcut(e.app_id),
+                    Filter::Installed => self.counts_as_ready(e),
                 }
                 && (self.show_hidden || !self.hidden.contains(&e.app_id))
                 && self.adv_match(e)
@@ -1352,12 +1355,12 @@ impl Library {
         items
     }
 
-    /// With "Installed games first" on, move the games you can play right
-    /// away (installed ones and non-Steam games) to the top, each group
-    /// keeping the order it had.
+    /// With "Installed games first" on, move the games that count as ready
+    /// to play (installed, downloading and non-Steam ones) to the top, each
+    /// group keeping the order it had.
     pub(super) fn installed_first(&self, items: &mut [Entry]) {
         if !self.installed_mixed {
-            items.sort_by_key(|e| !ready_to_play(e));
+            items.sort_by_key(|e| !self.counts_as_ready(e));
         }
     }
 
@@ -1373,11 +1376,11 @@ impl Library {
         }
         let o = e.owned;
         let minutes = || self.minutes_played(e).unwrap_or(0);
-        let ready = e.installed.is_some() || is_shortcut(e.app_id);
         let play_ok = f.play.is_empty()
             || f.play.iter().any(|p| match p {
-                0 => ready,
-                1 => !ready,
+                0 => self.counts_as_ready(e),
+                // Still true of a game that is downloading.
+                1 => !views::ready(e),
                 2 => minutes() > 0,
                 _ => minutes() == 0,
             });
@@ -2762,6 +2765,33 @@ mod installed_first_tests {
         let mut v = list();
         l.installed_first(&mut v);
         assert_eq!(ids(&v), vec![1, 2, 3, 4, ns]);
+    }
+
+    #[test]
+    fn a_download_is_ready_to_play_from_the_start() {
+        let app = |id: AppId, name: &str| (id, model::OwnedApp { app_id: id, name: name.into(), kind: "game".into(), ..Default::default() });
+        let state = client::State { apps: Some([app(1, "A"), app(2, "B"), app(3, "C"), app(4, "D")].into()), ..Default::default() };
+        let mut local = local::LocalState::default();
+        local.games = vec![game(4)];
+        let ids = |l: &Library, f| l.filtered_in(&state, &local, f).iter().map(|e| e.app_id).collect::<Vec<_>>();
+        let mut l = Library::default();
+        assert_eq!(ids(&l, Filter::Installed), [4]);
+        // One paused halfway, one waiting its turn.
+        l.downloading.insert(3, true);
+        l.queued.insert(2);
+        assert_eq!(ids(&l, Filter::Installed), [2, 3, 4]);
+        // On top of the full list too, with "Installed games first".
+        assert_eq!(ids(&l, Filter::All), [2, 3, 4, 1]);
+        // The same in the filters popup; they aren't installed yet, though.
+        l.adv.play = [0].into();
+        assert_eq!(ids(&l, Filter::All), [2, 3, 4]);
+        l.adv.play = [1].into();
+        assert_eq!(ids(&l, Filter::All), [2, 3, 1]);
+        // Canceled: gone again.
+        l.adv = AdvFilters::default();
+        l.downloading.clear();
+        l.queued.clear();
+        assert_eq!(ids(&l, Filter::Installed), [4]);
     }
 }
 
