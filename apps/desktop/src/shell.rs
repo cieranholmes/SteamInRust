@@ -568,24 +568,41 @@ fn close_section_menu(ui: &Ui, section: &str) {
     });
 }
 
+/// How long the pointer rests on a section before its menu opens, in seconds.
+const HOVER_PAUSE: f64 = 0.15;
+
 /// A menu shown while the pointer is on `anchor` or on the menu itself,
 /// opening after a short pause (so passing over doesn't flash it), right
 /// under the anchor. `None` while closed; else what `add` returned.
+///
+/// Resting beside the anchor, on the next section, closes it after that same
+/// pause, just as the next section's own menu opens.
 fn hover_popup<R>(ui: &mut Ui, id: egui::Id, theme: &Theme, anchor: &egui::Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let now = ui.input(|i| i.time);
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let popup_rect: Option<Rect> = ui.data(|d| d.get_temp(id.with("rect")));
-    let over_popup = pointer.zip(popup_rect).is_some_and(|(p, r)| r.expand(4.0).contains(p));
     let over_anchor = pointer.is_some_and(|p| anchor.rect.contains(p)) && anchor.hovered();
-    let over_bridge = pointer.zip(popup_rect).is_some_and(|(p, r)| {
-        let min_x = anchor.rect.left().min(r.left());
-        let max_x = anchor.rect.right().max(r.right());
-        p.x >= min_x && p.x <= max_x && p.y >= anchor.rect.top() && p.y <= r.top() + 4.0
+    // On the menu, or on the way to it: under the anchor's row, or in the
+    // anchor's own column.
+    let near_popup = pointer.zip(popup_rect).is_some_and(|(p, r)| {
+        let reach = r.expand(4.0).union(anchor.rect);
+        reach.contains(p) && (p.y > anchor.rect.bottom() || anchor.rect.x_range().contains(p.x))
     });
+    // Beside the anchor, above the menu: on another section, maybe only
+    // passing over its corner on the way down to the menu.
+    let beside = pointer.zip(popup_rect).is_some_and(|(p, r)| r.expand(4.0).x_range().contains(p.x) && anchor.rect.y_range().contains(p.y));
+    let passing = !over_anchor && !near_popup && beside && {
+        let since: f64 = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id.with("beside"), || now));
+        now - since < HOVER_PAUSE
+    };
+    if over_anchor || near_popup {
+        ui.data_mut(|d| d.remove::<f64>(id.with("beside")));
+    }
     let dismissed: bool = ui.data(|d| d.get_temp(id.with("dismissed"))).unwrap_or(false);
-    if !over_anchor && !over_popup && !over_bridge {
+    if !over_anchor && !near_popup && !passing {
         ui.data_mut(|d| {
             d.remove::<f64>(id);
+            d.remove::<f64>(id.with("beside"));
             d.remove::<Rect>(id.with("rect"));
             d.remove::<bool>(id.with("dismissed"));
         });
@@ -596,7 +613,7 @@ fn hover_popup<R>(ui: &mut Ui, id: egui::Id, theme: &Theme, anchor: &egui::Respo
         return None;
     }
     let since: f64 = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
-    if now - since < 0.15 && popup_rect.is_none() {
+    if now - since < HOVER_PAUSE && popup_rect.is_none() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
         return None;
     }
@@ -616,7 +633,7 @@ fn hover_popup<R>(ui: &mut Ui, id: egui::Id, theme: &Theme, anchor: &egui::Respo
         .inner
     });
     ui.data_mut(|d| d.insert_temp(id.with("rect"), area.response.rect));
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(if passing { 60 } else { 150 }));
     Some(area.inner)
 }
 
@@ -1958,5 +1975,82 @@ fn look_preview(ui: &Ui, t: &Theme, rect: Rect) {
     for i in 0..5 {
         let x = rect.left() + 10.0 + i as f32 * 49.0;
         p.rect_filled(Rect::from_min_size(egui::pos2(x, card.bottom() + 10.0), vec2(42.0, 56.0)), t.corner_small(), w::mix(t.surface_hover, t.accent, 0.08 * i as f32));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, pos2};
+
+    /// Which menus show on each frame (60 a second) while the pointer goes to
+    /// each of `path` at its frame. The header: "store" from x = 100 and
+    /// "community" from x = 200, which have menus, then "downloads" from
+    /// x = 300, which has none. Each is 80 wide and 40 high.
+    fn menus(path: &[(usize, Pos2)], frames: usize) -> Vec<Vec<&'static str>> {
+        let egui = egui::Context::default();
+        let theme = ui::themes::default_theme();
+        (0..frames)
+            .map(|frame| {
+                let events = path.iter().filter(|(at, _)| *at == frame).map(|(_, p)| egui::Event::PointerMoved(*p)).collect();
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), time: Some(frame as f64 / 60.0), events, ..Default::default() };
+                let mut open = Vec::new();
+                egui
+                    .run_ui(raw, |ui| {
+                        open.clear();
+                        for (i, id) in ["store", "community", "downloads"].into_iter().enumerate() {
+                            let rect = Rect::from_min_size(pos2(100.0 + i as f32 * 100.0, 0.0), vec2(80.0, 40.0));
+                            let tab = ui.interact(rect, egui::Id::unique(("tab", id)), Sense::click_and_drag());
+                            if id != "downloads" && hover_popup(ui, section_menu_id(id), &theme, &tab, |ui| ui.allocate_space(vec2(200.0, 150.0))).is_some() {
+                                open.push(id);
+                            }
+                        }
+                    })
+                    .drop_without_applying_deltas();
+                open
+            })
+            .collect()
+    }
+
+    const STORE: Pos2 = pos2(140.0, 20.0);
+    const COMMUNITY: Pos2 = pos2(240.0, 20.0);
+    const DOWNLOADS: Pos2 = pos2(340.0, 20.0);
+
+    #[test]
+    fn moving_to_the_next_section_replaces_its_menu() {
+        // Also along the very bottom of the header, right above the menu.
+        for y in [20.0, 39.0] {
+            for (from, to, a, b) in [(STORE, COMMUNITY, "store", "community"), (COMMUNITY, STORE, "community", "store")] {
+                let seen = menus(&[(2, pos2(from.x, y)), (30, pos2(to.x, y))], 60);
+                assert_eq!(seen[29], [a]);
+                assert_eq!(seen[59], [b], "{a} to {b} at {y}");
+                assert!(seen.iter().all(|open| open.len() < 2), "never two at once, {a} to {b} at {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_section_without_a_menu_closes_the_open_one() {
+        // Downloads' left end is above Store's menu's right end.
+        let seen = menus(&[(2, STORE), (30, pos2(302.0, 20.0))], 60);
+        assert_eq!(seen[29], ["store"]);
+        assert!(seen[59].is_empty());
+        let seen = menus(&[(2, COMMUNITY), (30, DOWNLOADS)], 60);
+        assert_eq!(seen[29], ["community"]);
+        assert!(seen[59].is_empty());
+    }
+
+    #[test]
+    fn the_pointer_can_reach_the_menu() {
+        // Slowly straight down, resting in the gap under the section.
+        let seen = menus(&[(2, STORE), (30, pos2(140.0, 41.0)), (60, pos2(140.0, 90.0))], 90);
+        assert!(seen[29..].iter().all(|open| open == &["store"]));
+        // Across the corner of the next section, on the way to the menu.
+        let seen = menus(&[(2, STORE), (30, pos2(210.0, 35.0)), (34, pos2(230.0, 90.0))], 90);
+        assert!(seen[29..].iter().all(|open| open == &["store"]));
+        // And away from it all.
+        let seen = menus(&[(2, STORE), (30, pos2(140.0, 90.0)), (60, pos2(700.0, 300.0))], 90);
+        assert_eq!(seen[59], ["store"]);
+        assert!(seen[60].is_empty());
     }
 }
