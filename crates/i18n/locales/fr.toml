@@ -7,6 +7,8 @@
 "Welcome back" = "Bon retour"
 "Pick an account to continue." = "Choisissez un compte pour continuer."
 "Remove from this PC" = "Retirer de ce PC"
+"{account} is removed, but its sign-in is still active at Steam" = "{account} est retiré, mais sa connexion est toujours active chez Steam"
+"SteamInRust couldn't cancel it. To cancel it yourself, remove this PC under Authorized devices on Steam's website." = "SteamInRust n'a pas pu l'annuler. Pour l'annuler vous-même, retirez ce PC dans « Appareils autorisés » sur le site de Steam."
 "Use another account" = "Utiliser un autre compte"
 "Use your Steam account name and password." = "Utilisez le nom de votre compte Steam et votre mot de passe."
 "Account name" = "Nom du compte"

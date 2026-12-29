@@ -7,6 +7,8 @@
 "Welcome back" = "Tekrar hoş geldiniz"
 "Pick an account to continue." = "Devam etmek için bir hesap seçin."
 "Remove from this PC" = "Bu bilgisayardan kaldır"
+"{account} is removed, but its sign-in is still active at Steam" = "{account} kaldırıldı ama oturumu Steam'de hâlâ etkin"
+"SteamInRust couldn't cancel it. To cancel it yourself, remove this PC under Authorized devices on Steam's website." = "SteamInRust oturumu iptal edemedi. Kendiniz iptal etmek için Steam'in web sitesinde \"Yetkili cihazlar\" bölümünden bu bilgisayarı kaldırın."
 "Use another account" = "Başka bir hesap kullan"
 "Use your Steam account name and password." = "Steam hesap adınızı ve parolanızı kullanın."
 "Account name" = "Hesap adı"

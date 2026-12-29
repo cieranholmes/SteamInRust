@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 const COMMUNITY: &str = "https://steamcommunity.com";
+const OFFERS: &str = "https://api.steampowered.com/IEconService/GetTradeOffers/v1/";
 /// Steam ids of individual accounts are this plus the account id.
 const INDIVIDUAL: u64 = 76561197960265728;
 
@@ -28,13 +29,19 @@ fn text(v: &Value, k: &str) -> String {
 
 /// Your active trade offers and the ones that changed in the last two weeks.
 pub async fn offers(web: &Web, language: &str) -> Result<TradeOffers, String> {
+    offers_from(OFFERS, web, language).await
+}
+
+/// The access token is part of this request's address, and `reqwest` puts the
+/// address in its error texts, which are shown on the page: leave it out.
+async fn offers_from(url: &str, web: &Web, language: &str) -> Result<TradeOffers, String> {
     if web.access_token.is_empty() {
         return Err("Sign in again to see your trade offers.".into());
     }
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).saturating_sub(14 * 86400);
     let r = web
         .http
-        .get("https://api.steampowered.com/IEconService/GetTradeOffers/v1/")
+        .get(url)
         .query(&[
             ("access_token", web.access_token.as_str()),
             ("get_sent_offers", "1"),
@@ -46,11 +53,11 @@ pub async fn offers(web: &Web, language: &str) -> Result<TradeOffers, String> {
         ])
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     if !r.status().is_success() {
         return Err(format!("Steam answered {}", r.status()));
     }
-    let v: Value = r.json().await.map_err(|e| e.to_string())?;
+    let v: Value = r.json().await.map_err(|e| e.without_url().to_string())?;
     Ok(parse(&v))
 }
 
@@ -266,6 +273,31 @@ pub fn parse_link(link: &str) -> Option<(SteamId, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both ways the request can fail: no connection, and an answer that
+    /// isn't JSON. Neither text may hold the access token.
+    #[tokio::test]
+    async fn errors_never_hold_the_access_token() {
+        use std::io::{Read, Write};
+        let web = Web { http: reqwest::Client::builder().no_proxy().build().unwrap(), me: 1, session_id: "sess".into(), access_token: "secret_access_jwt".into() };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).unwrap();
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops").unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let not_json = offers_from(&url, &web, "english").await.unwrap_err();
+        assert!(server.join().unwrap().contains("secret_access_jwt"), "the request itself carries the token");
+        // The server is gone now.
+        let refused = offers_from(&url, &web, "english").await.unwrap_err();
+        for e in [not_json, refused] {
+            assert!(!e.is_empty() && !e.contains("secret_access_jwt") && !e.contains("access_token"), "token leaked in the error: {e}");
+        }
+    }
 
     /// Someone's inventory page from Steam's public endpoint.
     #[test]

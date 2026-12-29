@@ -7,6 +7,8 @@
 "Welcome back" = "欢迎回来"
 "Pick an account to continue." = "选择一个账户以继续。"
 "Remove from this PC" = "从此电脑移除"
+"{account} is removed, but its sign-in is still active at Steam" = "{account} 已移除，但其登录在 Steam 上仍然有效"
+"SteamInRust couldn't cancel it. To cancel it yourself, remove this PC under Authorized devices on Steam's website." = "SteamInRust 无法取消该登录。要自行取消，请在 Steam 网站的“已授权设备”中移除此电脑。"
 "Use another account" = "使用其他账户"
 "Use your Steam account name and password." = "使用你的 Steam 账户名称和密码。"
 "Account name" = "账户名称"

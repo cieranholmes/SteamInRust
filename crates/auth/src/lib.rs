@@ -279,6 +279,21 @@ impl PendingAuth {
     }
 }
 
+/// Cancel a refresh token at Steam for good, so no copy of it works anymore.
+/// `conn` must be signed in with that token.
+pub async fn revoke(conn: &Connection, refresh_token: &str) -> Result<()> {
+    let _: CAuthenticationTokenRevokeResponse = conn
+        .call(
+            "Authentication.RevokeToken#1",
+            &CAuthenticationTokenRevokeRequest {
+                token: Some(refresh_token.into()),
+                revoke_action: Some(EAuthTokenRevokeAction::KEAuthTokenRevokePermanent as i32),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
 /// Read the `sub` claim (the SteamID) from a JWT without verifying it.
 /// Only used to learn our own id; Steam validates the token itself.
 fn steam_id_from_jwt(token: &str) -> Option<u64> {

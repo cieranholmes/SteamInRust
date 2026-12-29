@@ -34,7 +34,7 @@ Steam's website" still works; it just isn't native yet.
 | Password with Steam Guard (email code, mobile code, approve on the phone) | Done |
 | QR code from the Steam Mobile app | Done |
 | Remember me, several saved accounts, switch account, ask at startup | Done |
-| Saved sign-ins | In the system's password store: Windows Credential Manager, or the Keychain on a Mac. Sign-ins saved by older versions move there on first start |
+| Saved sign-ins | In the system's password store: Windows Credential Manager, or the Keychain on a Mac. Sign-ins saved by older versions move there on first start. Removing an account also cancels its sign-in at Steam |
 | Account details: email, phone, Steam Guard and authenticator with dates, password and email change dates, store country, wallet, VAC | Done, native (Credentials service) |
 | Purchase history with "load more", refunds marked | Done, native (read from Steam's history page, like Steam's client) |
 | Licenses and product key activations, searchable | Done, native |

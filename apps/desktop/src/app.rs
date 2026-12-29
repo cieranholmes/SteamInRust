@@ -678,6 +678,14 @@ impl SteamApp {
                         }
                     }
                 }
+                // Longer than other pop-ups: there's something to do about it.
+                Event::SignInNotCancelled { account } => self.toasts.push(Toast {
+                    title: i18n::t!("{account} is removed, but its sign-in is still active at Steam", account = account).into(),
+                    body: i18n::t!("SteamInRust couldn't cancel it. To cancel it yourself, remove this PC under Authorized devices on Steam's website.").into(),
+                    until: now + 20.0,
+                    avatar: None,
+                    report_error: None,
+                }),
                 // Store actions that failed (they used to be silent).
                 Event::StoreError(e) => self.toast(now, i18n::tr_dyn(e), ""),
                 // Chat results worth a word.

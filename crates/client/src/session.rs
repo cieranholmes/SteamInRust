@@ -108,10 +108,6 @@ pub async fn run(mut cmds: Cmds, sink: Sink) {
                     continue;
                 }
             },
-            Command::ForgetAccount { account } => {
-                store::remove(&account);
-                continue;
-            }
             // Signed out (the demo): a call is acted out.
             Command::Voice(op) => {
                 crate::voice::offline(op, &sink);
@@ -203,8 +199,58 @@ struct Logon {
     public_ip: u32,
 }
 
-/// `ClientLogon` with the saved refresh token, on a fresh connection.
+/// Steam won't take this saved sign-in anymore: cancelled, expired, or its
+/// password changed.
+fn is_refused(e: &Error) -> bool {
+    matches!(e, Error::Net(net::Error::EResult(eresult::ACCESS_DENIED | eresult::INVALID_PASSWORD | eresult::EXPIRED, _)))
+}
+
+/// Cancel a removed account's refresh token at Steam. Tries a few times: the
+/// token is already gone from this PC, so there's no later chance.
+pub(crate) async fn cancel_sign_in(account: store::SavedAccount) -> Result<(), Error> {
+    let mut last = None;
+    for wait in [0, 3, 10] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        match try_cancel_sign_in(&account).await {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                tracing::warn!("couldn't cancel the removed sign-in of {} at Steam: {e}", account.account_name);
+                last = Some(e);
+            }
+        }
+    }
+    Err(last.unwrap_or(net::Error::Timeout.into()))
+}
+
+async fn try_cancel_sign_in(account: &store::SavedAccount) -> Result<(), Error> {
+    let (conn, mut events) = connect_any().await?;
+    conn.send(emsg::CLIENT_HELLO, &CMsgClientHello { protocol_version: Some(PROTOCOL_VERSION) })?;
+    // Its own session id, so it can't replace a session of the same account
+    // (someone signing in again right after removing it).
+    match logon_as(&conn, &mut events, account, rand::random::<u32>().max(1)).await {
+        Ok(_) => {}
+        // Already no good (also when an earlier try worked, but its answer
+        // got lost).
+        Err(e) if is_refused(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    auth::revoke(&conn, &account.refresh_token).await?;
+    let _ = conn.send(emsg::CLIENT_LOG_OFF, &CMsgClientLogOff {});
+    Ok(())
+}
+
+/// [`logon_as`] for the app's own session. A saved sign-in Steam refuses is
+/// forgotten.
 async fn logon(conn: &Connection, events: &mut net::connection::Events, account: &store::SavedAccount) -> Result<Logon, Error> {
+    let result = logon_as(conn, events, account, logon_id()).await;
+    if result.as_ref().is_err_and(is_refused) {
+        store::remove(&account.account_name);
+    }
+    result
+}
+
+/// `ClientLogon` with the saved refresh token, on a fresh connection.
+async fn logon_as(conn: &Connection, events: &mut net::connection::Events, account: &store::SavedAccount, id: u32) -> Result<Logon, Error> {
     let device = Device::default();
     conn.set_session(account.steam_id, 0);
     conn.send(
@@ -223,7 +269,7 @@ async fn logon(conn: &Connection, events: &mut net::connection::Events, account:
             // of the app gets its own, like separate PCs; reconnecting keeps it,
             // so the new session replaces only our own old one.
             obfuscated_private_ip: Some(CMsgIpAddress {
-                ip: Some(c_msg_ip_address::Ip::V4(logon_id() ^ 0xBAAD_F00D)),
+                ip: Some(c_msg_ip_address::Ip::V4(id ^ 0xBAAD_F00D)),
             }),
             ..Default::default()
         },
@@ -231,9 +277,6 @@ async fn logon(conn: &Connection, events: &mut net::connection::Events, account:
     let reply = wait_for(events, emsg::CLIENT_LOGON_RESPONSE).await?;
     let resp: CMsgClientLogonResponse = reply.body()?;
     if resp.eresult() != eresult::OK {
-        if matches!(resp.eresult(), eresult::ACCESS_DENIED | eresult::INVALID_PASSWORD | eresult::EXPIRED) {
-            store::remove(&account.account_name);
-        }
         return Err(net::Error::EResult(resp.eresult(), String::new()).into());
     }
     let steam_id = reply.header.steamid.filter(|&s| s != 0).unwrap_or(account.steam_id);
@@ -937,7 +980,6 @@ async fn online(
                     }
                 }
                 Some(Command::IdleStop) => st.stop_idle(false, sink),
-                Some(Command::ForgetAccount { account }) => store::remove(&account),
                 Some(Command::SendMessage { to, text }) => st.send_message(to, text, sink),
                 Some(Command::InviteToLobby { app_id, lobby, friend }) => {
                     // Steam's own lobby invite: it lets them in (private and
@@ -4549,4 +4591,25 @@ fn wishlist_in_order(items: &[proto::webui::CWishlistGetWishlistResponseWishlist
     let mut ranked: Vec<crate::wishlist::Ranked> = items.iter().map(|i| crate::wishlist::Ranked { app_id: i.appid(), priority: i.priority(), added: i.date_added() as u64 }).collect();
     crate::wishlist::sort(&mut ranked);
     ranked.into_iter().map(|r| (r.app_id, r.added)).collect()
+}
+
+#[cfg(test)]
+mod cancel_sign_in_tests {
+    use super::*;
+
+    /// Only Steam's own "no" counts as an already cancelled sign-in. If a
+    /// network failure did, a live token would be reported as cancelled.
+    #[test]
+    fn only_a_refusal_counts_as_already_cancelled() {
+        let steam = |code| Error::Net(net::Error::EResult(code, String::new()));
+        for code in [eresult::ACCESS_DENIED, eresult::INVALID_PASSWORD, eresult::EXPIRED] {
+            assert!(is_refused(&steam(code)), "{code}");
+        }
+        for code in [eresult::FAIL, eresult::SERVICE_UNAVAILABLE, eresult::TRY_ANOTHER_CM, eresult::RATE_LIMIT_EXCEEDED, eresult::LOGIN_THROTTLED] {
+            assert!(!is_refused(&steam(code)), "{code}");
+        }
+        for e in [net::Error::Timeout, net::Error::Disconnected, net::Error::NoServers] {
+            assert!(!is_refused(&e.into()));
+        }
+    }
 }

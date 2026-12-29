@@ -455,7 +455,7 @@ impl State {
             }
             Event::Emoticons(e) => self.emoticons = Some(e.clone()),
             // Told to the user by the app; nothing to keep.
-            Event::ChatImageSent { .. } | Event::MessageReported(_) | Event::ChatGroupCreated(_) | Event::ChatGroupFailed(_) => {}
+            Event::ChatImageSent { .. } | Event::MessageReported(_) | Event::ChatGroupCreated(_) | Event::ChatGroupFailed(_) | Event::SignInNotCancelled { .. } => {}
             Event::TradeLink(r) => self.trade_link = Some(r.clone()),
             Event::Typing { from } => {
                 self.typing.insert(*from, now());
