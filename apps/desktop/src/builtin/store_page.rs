@@ -23,6 +23,16 @@ pub(super) fn block(t: &Theme) -> Frame {
     w::component_frame(t, &t.components.store_card).inner_margin(Margin::same(pad))
 }
 
+/// The box around "About". The Steam-like store has none, as on Steam: the
+/// text is on the page itself, in line with the requirements below it.
+fn about_block(t: &Theme) -> Frame {
+    if t.is_client(ui::theme::Area::Store) {
+        Frame::new().inner_margin(Margin::symmetric(0, t.dense(25.0).round() as i8))
+    } else {
+        block(t)
+    }
+}
+
 /// A row inside a block (features, languages, links): the design's
 /// `tag` rows, Bg / Highlight at 39%.
 pub(super) fn row_fill(t: &Theme) -> Color32 {
@@ -88,7 +98,7 @@ impl Store {
                     if self.owned.contains(&id) && ctx.state.steam_id != 0 {
                         self.review_box(ui, t, ctx, id, &d.name);
                     }
-                    block(t).show(ui, |ui| {
+                    about_block(t).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(w::heading_s(t, t!("About {name}", name = d.name), t.text));
                         ui.add_space(t.dense(18.0));
