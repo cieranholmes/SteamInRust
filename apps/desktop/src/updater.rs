@@ -254,14 +254,14 @@ pub fn tick(app: &mut SteamApp, ctx: &egui::Context) {
 pub fn check(ctx: egui::Context, manual: bool) {
     let state = STATE.clone();
     if let Ok(mut g) = state.lock() {
+        // Asked from a menu: the window shows the check, then its result.
+        if manual {
+            g.open = true;
+            ctx.request_repaint();
+        }
         // Already checking, downloading or downloaded: never start a second
-        // one (two downloads made the progress bar jump between them). Asked
-        // from a menu, just show where it is.
+        // one (two downloads made the progress bar jump between them).
         if matches!(g.status, Status::Checking | Status::Downloading(..) | Status::Ready(..)) {
-            if manual {
-                g.open = true;
-                ctx.request_repaint();
-            }
             return;
         }
         g.status = Status::Checking;
@@ -269,6 +269,8 @@ pub fn check(ctx: egui::Context, manual: bool) {
     std::thread::spawn(move || {
         let result = block_on(latest());
         let mut g = state.lock().unwrap();
+        // Asked for while a background check was running: this is the answer.
+        let manual = manual || g.open;
         g.status = match result {
             Ok(Some(r)) if is_newer(&r.version, env!("CARGO_PKG_VERSION")) => {
                 let skipped = g.settings.skipped.as_deref() == Some(&r.version) && !manual;
@@ -816,7 +818,9 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
                 ui.add(egui::Label::new(w::text(text, 13.5, t.text_dim)).wrap());
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::client_look::action(ui, &t, None, t!("OK"), w::Kind::Primary, w::Size::Sm).clicked() {
+                    // Hidden while checking, it comes back with the result.
+                    let (label, kind) = if matches!(status, Status::Checking) { (t!("Hide"), w::Kind::Ghost) } else { (t!("OK"), w::Kind::Primary) };
+                    if crate::client_look::action(ui, &t, None, label, kind, w::Size::Sm).clicked() {
                         close = true;
                     }
                 });

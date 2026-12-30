@@ -1131,8 +1131,8 @@ fn app_menu(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action
         if item(ui, icons::GEAR, t!("Settings")) {
             actions.push(Action::Navigate { page: "settings".into(), arg: None });
         }
-        if item(ui, icons::REFRESH, t!("Client Updates")) {
-            actions.push(Action::Navigate { page: "settings".into(), arg: Some("about".into()) });
+        if item(ui, icons::REFRESH, t!("Check for updates")) {
+            crate::updater::check(ui.ctx().clone(), true);
         }
         if item(ui, icons::KEY, t!("Activate a product…")) {
             app.activate = Some(Default::default());
