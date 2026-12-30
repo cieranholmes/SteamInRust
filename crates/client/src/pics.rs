@@ -242,9 +242,15 @@ pub async fn raw_app_info(conn: &Connection, id: AppId) -> Option<vdf::Obj> {
     None
 }
 
-/// Names of any apps, from their public info (no ownership needed).
+/// Names of any apps, from their public info (no ownership needed). Also
+/// remembers where their pictures are, for the ones not in the library.
 pub async fn names(conn: &Connection, ids: &[AppId]) -> Result<Vec<(AppId, String)>> {
     let apps = app_info(conn, ids, &HashMap::new()).await?;
+    for a in &apps {
+        for path in &a.art {
+            model::art::remember(a.app_id, path);
+        }
+    }
     Ok(apps.into_iter().filter(|a| a.name != "Unknown").map(|a| (a.app_id, a.name)).collect())
 }
 

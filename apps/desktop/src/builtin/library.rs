@@ -546,6 +546,12 @@ impl Extension for Library {
                 ctx.send(Command::LoadPlayerGames { steam_id: *steam_id, language: i18n::language().steam_name().into() });
             }
             client::Event::Apps(_) => {
+                // Installed ones that aren't among your apps (benchmarks,
+                // betas, demos no longer offered) still need their pictures.
+                let unknown = not_owned(ctx.state, ctx.local);
+                if !unknown.is_empty() {
+                    ctx.send(Command::LoadAppNames { ids: unknown });
+                }
                 self.send_cloud_settings(ctx);
                 self.auto_update(ctx);
             }
@@ -2338,6 +2344,11 @@ fn check_list(ui: &mut Ui, t: &Theme, title: &str, items: impl Iterator<Item = (
     hit
 }
 
+/// Installed games that aren't among the account's apps.
+fn not_owned(state: &client::State, local: &local::LocalState) -> Vec<AppId> {
+    super::entries(state, local).iter().filter(|e| e.owned.is_none()).map(|e| e.app_id).collect()
+}
+
 /// A kind of app as players know it.
 fn kind_label(k: &str) -> String {
     match k {
@@ -2705,6 +2716,7 @@ mod installed_first_tests {
         assert_eq!(games.iter().map(|e| e.app_id).collect::<Vec<_>>(), [2, 3, 1]);
         assert!(games[0].owned.is_some() && games[0].installed.is_some());
         assert!(games[1..].iter().all(|e| e.owned.is_none() && e.installed.is_some()));
+        assert_eq!(not_owned(&state, &local), [3, 1], "their pictures are asked for");
     }
 
     #[test]
