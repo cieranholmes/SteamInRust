@@ -1802,13 +1802,7 @@ impl SteamApp {
             };
             let (dx, dy) = (axis(delta.x), axis(delta.y));
             if dx != 0.0 || dy != 0.0 {
-                raw_input.events.push(egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(dx, dy),
-                    modifiers: egui::Modifiers::NONE,
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Trackpad,
-                });
+                raw_input.events.push(autoscroll_event(egui::vec2(dx, dy)));
             }
         }
     }
@@ -1823,6 +1817,18 @@ impl SteamApp {
         painter.text(anchor + egui::vec2(0.0, -9.0), egui::Align2::CENTER_CENTER, ui::icons::CARET_UP, ui::widgets::font(9.0), t.text_dim);
         painter.text(anchor + egui::vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, ui::icons::CARET_DOWN, ui::widgets::font(9.0), t.text_dim);
         ctx.request_repaint();
+    }
+}
+
+/// One frame of middle-click autoscroll. It counts as a wheel: egui lets a
+/// trackpad pull a page past its ends, and holds it there.
+fn autoscroll_event(delta: egui::Vec2) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
     }
 }
 
@@ -1895,6 +1901,32 @@ mod scroll_speed_tests {
             }
             assert!((pixels - super::WHEEL_NOTCH).abs() < 0.5, "{pixels} pixels at zoom {zoom}");
         }
+    }
+
+    #[test]
+    fn autoscroll_stops_at_both_ends_of_the_page() {
+        let ctx = egui::Context::default();
+        let (mut top, mut bottom) = (0.0_f32, 0.0_f32);
+        for frame in 0..240 {
+            // Down for two seconds, then up for two.
+            let dy = if frame < 120 { -40.0 } else { 40.0 };
+            let input = RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+                time: Some(f64::from(frame) / 60.0),
+                events: vec![Event::PointerMoved(egui::pos2(200.0, 150.0)), super::autoscroll_event(vec2(0.0, dy))],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let out = egui::ScrollArea::vertical().show(ui, |ui| ui.allocate_space(vec2(300.0, 1000.0)));
+                let past = out.state.overscroll().y;
+                (top, bottom) = (top.min(past), bottom.max(past));
+                if frame == 119 {
+                    assert!(out.state.clamped_offset().y > 600.0, "it scrolled");
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+        assert_eq!((top, bottom), (0.0, 0.0));
     }
 
     /// One wheel notch in `viewport_id` with the speed set to 2.5x.

@@ -1073,7 +1073,18 @@ pub(super) fn in_library_badge(ui: &Ui, t: &Theme, img: Rect) {
     ui.painter().galley(r.min + vec2(7.0, 4.0), galley, fg);
 }
 
-/// Lay out store HTML / Steam BBCode blocks.
+/// A picture in a description, at its own size but at most `max_w` wide.
+fn picture(url: &str, max_w: f32, ppp: f32) -> egui::Image<'static> {
+    // Its size comes from the decoded picture: never decode it smaller than
+    // it's drawn (below 100 % scaling).
+    let sized = crate::sized_images::inline_url(url, max_w, 1200.0, ppp.max(1.0));
+    // Its own size, not the room left: a page has none left below the
+    // window's first screenful, and pictures there had no height.
+    egui::Image::new(sized).fit_to_original_size(1.0).max_width(max_w)
+}
+
+/// Lay out store HTML / Steam BBCode blocks. Pictures and clips are on the
+/// side their author chose, like on Steam.
 pub fn blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], width: f32) {
     let job = |runs: &[(String, bool)], color: Color32| {
         let mut job = LayoutJob::default();
@@ -1086,7 +1097,15 @@ pub fn blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], width: f32) {
         job
     };
     for b in blocks {
+        let (side, b) = match b {
+            Block::Aligned(store::html::Align::Center, b) => (egui::Align::Center, &**b),
+            Block::Aligned(store::html::Align::Right, b) => (egui::Align::Max, &**b),
+            b => (egui::Align::Min, b),
+        };
+        let aligned = egui::Layout::top_down(side);
         match b {
+            // Only ever around a picture or a clip.
+            Block::Aligned(..) => {}
             Block::Heading(s) => {
                 ui.add_space(14.0);
                 ui.label(w::text_bold(s.to_uppercase(), 15.0, t.text));
@@ -1104,16 +1123,16 @@ pub fn blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], width: f32) {
             }
             Block::Image(url) => {
                 ui.add_space(6.0);
-                let max_w = width.min(860.0);
-                let sized = crate::sized_images::inline_url(url, max_w, 1200.0, ui.ctx().pixels_per_point());
-                ui.add(egui::Image::new(sized).max_width(max_w).corner_radius(t.corner_small()));
+                ui.allocate_ui_with_layout(vec2(width, 0.0), aligned, |ui| {
+                    ui.add(picture(url, width.min(860.0), ui.ctx().pixels_per_point()).corner_radius(t.corner_small()));
+                });
                 ui.add_space(6.0);
             }
             Block::Clip { mp4, poster, size } => {
                 ui.add_space(6.0);
                 let (cw, ch) = size.map_or((16.0, 9.0), |(w, h)| (w as f32, h as f32));
                 let w_ = width.min(860.0).min(if size.is_some() { cw } else { f32::INFINITY });
-                let (r, _) = ui.allocate_exact_size(vec2(w_, w_ * ch / cw), Sense::hover());
+                let (r, _) = ui.allocate_ui_with_layout(vec2(width, 0.0), aligned, |ui| ui.allocate_exact_size(vec2(w_, w_ * ch / cw), Sense::hover())).inner;
                 // The still picture until the clip's first frame. Scrolled
                 // out of view, the clip stops.
                 if ui.is_rect_visible(r) && !crate::builtin::profile::paint_video(ui, r, mp4, t.corner_small()) {
@@ -1281,5 +1300,49 @@ impl Store {
 
     pub(crate) fn stop_trailer(&mut self) {
         self.trailer = None;
+    }
+}
+
+#[cfg(test)]
+mod description_tests {
+    use super::*;
+
+    #[test]
+    fn pictures_keep_their_height_below_the_first_screenful() {
+        let p = picture("https://x/a.avif", 860.0, 1.0);
+        // No height left on the page, as when it's scrolled down.
+        assert_eq!(p.calc_size(vec2(900.0, 0.0), Some(vec2(600.0, 249.0))), vec2(600.0, 249.0));
+        // A wide one shrinks to the column.
+        assert_eq!(p.calc_size(vec2(900.0, 0.0), Some(vec2(1720.0, 500.0))), vec2(860.0, 250.0));
+    }
+
+    /// Where a 400 px wide block is drawn in a 1000 px column.
+    fn left_edge(block: Block) -> f32 {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        let t = Theme::default();
+        let mut left = None;
+        ctx.run_ui(Default::default(), |ui| {
+            let column = ui.cursor().left();
+            let before = ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.all_entries().count()));
+            blocks(ui, &t, std::slice::from_ref(&block), 1000.0);
+            left = ui.ctx().graphics(|g| g.get(ui.layer_id()).and_then(|l| l.all_entries().nth(before).map(|s| s.shape.visual_bounding_rect().left() - column)));
+        })
+        .drop_without_applying_deltas();
+        left.expect("something is drawn for the clip")
+    }
+
+    #[test]
+    fn clips_are_on_the_side_their_author_chose() {
+        use store::html::Align;
+        let clip = Block::Clip { mp4: String::new(), poster: None, size: Some((400, 100)) };
+        for (block, expected) in [
+            (clip.clone(), 0.0),
+            (Block::Aligned(Align::Center, Box::new(clip.clone())), 300.0),
+            (Block::Aligned(Align::Right, Box::new(clip)), 600.0),
+        ] {
+            let left = left_edge(block);
+            assert!((left - expected).abs() <= 1.0, "at {left}, not {expected}");
+        }
     }
 }
